@@ -1,6 +1,6 @@
 use crate::{
     HostContext, HostResult,
-    common::GameMode,
+    common::{GameMode, Hand},
     permission::{Permission, PermissionLevel},
     player::parse_ban_expiry,
     uuid::Uuid,
@@ -45,6 +45,8 @@ pub const API_REEXPORTS: &[&str] = &[
     "datapack.datapack-info",
 ];
 
+#[api(import = "item-stack")]
+pub type ItemStack = crate::item_stack::SharedStack;
 #[api(import = "player")]
 pub type Player = Arc<pumpkin_core::entity::player::Player>;
 #[api(import = "world")]
@@ -698,6 +700,24 @@ impl Server {
     #[must_use]
     pub fn get_player_by_uuid(&self, id: Uuid) -> Option<Player> {
         self.0.get_player_by_uuid(id.into())
+    }
+
+    /// Subscribe on first call and drain completed timed uses of the caller's own items.
+    /// Returns the missed count and at most 256 (player, hand, original stack) snapshots.
+    #[must_use]
+    pub fn take_completed_item_uses(
+        &self,
+        ctx: &HostContext<'_>,
+        maximum: u32,
+    ) -> (u32, Vec<(Player, Hand, ItemStack)>) {
+        let Some(name) = ctx.name else {
+            return (0, Vec::new());
+        };
+        pumpkin_core::twinstar::take_completed_uses(name, maximum, |id, session, hand, item| {
+            let player = self.0.get_player_by_uuid(id)?;
+            (player.living_entity.entity.entity_id == session)
+                .then(|| (player, hand, Arc::new(tokio::sync::Mutex::new(item))))
+        })
     }
 
     /// Returns a list of all worlds on this server.

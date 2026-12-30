@@ -289,15 +289,7 @@ pub fn to_block_state(state: &InternalBlockState, pos: Option<&InternalBlockPos>
     let dummy_pos = InternalBlockPos::new(0, 0, 0);
     let internal_pos = pos.unwrap_or(&dummy_pos);
     let block = InternalBlock::from_state_id(state.id);
-    let properties = block
-        .properties(state.id)
-        .map(|p| {
-            p.to_props()
-                .into_iter()
-                .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let properties = get_block_properties(state.id.as_u16());
 
     BlockState {
         id: state.id.as_u16(),
@@ -355,6 +347,11 @@ pub fn resolve_block_state(name: &str, properties: Vec<(String, String)>) -> Opt
         return Some(block.default_state.id.as_u16());
     }
 
+    if block.id.as_u16() >= BlockId::COUNT {
+        let values = properties.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+        return pumpkin_data::extra_blocks::resolve(block, values, false)
+            .map(InternalBlockStateId::as_u16);
+    }
     let props: Vec<pumpkin_data::Property> = properties
         .iter()
         .filter_map(|(k, v)| pumpkin_data::Property::from_str_pair(k, v))
@@ -373,19 +370,10 @@ pub fn resolve_block_state(name: &str, properties: Vec<(String, String)>) -> Opt
 #[api]
 #[must_use]
 pub fn block_state_to_info(state_id: u16) -> Option<BlockStateInfo> {
+    let bsid = InternalBlockStateId::registered(state_id)?;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let bsid = InternalBlockStateId::new_or_air(state_id);
-        let block = InternalBlock::from_state_id(bsid);
-        let name = format!("minecraft:{}", block.name);
-        let properties = block
-            .properties(bsid)
-            .map(|p| {
-                p.to_props()
-                    .into_iter()
-                    .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let name = InternalBlock::from_state_id(bsid).full_key();
+        let properties = get_block_properties(state_id);
         BlockStateInfo { name, properties }
     }));
     result.ok()
@@ -395,7 +383,7 @@ pub fn block_state_to_info(state_id: u16) -> Option<BlockStateInfo> {
 #[api]
 #[must_use]
 pub fn get_block_by_id(id: u16) -> Option<Block> {
-    BlockId::new(id).map(|id| Block::from(InternalBlock::from_id(id)))
+    BlockId::registered(id).map(|id| Block::from(InternalBlock::from_id(id)))
 }
 
 /// Gets a block type by its namespaced name (e.g., "minecraft:stone" or "stone").
@@ -409,9 +397,9 @@ pub fn get_block_by_name(name: &str) -> Option<Block> {
 #[api]
 #[must_use]
 pub fn get_all_blocks() -> Vec<Block> {
-    let mut blocks = Vec::with_capacity(BlockId::COUNT as usize);
-    for raw_id in 0..BlockId::COUNT {
-        if let Some(id) = BlockId::new(raw_id) {
+    let mut blocks = Vec::with_capacity(get_block_count() as usize);
+    for raw_id in 0..pumpkin_data::extra_blocks::block_count() {
+        if let Some(id) = BlockId::registered(raw_id) {
             blocks.push(Block::from(InternalBlock::from_id(id)));
         }
     }
@@ -422,9 +410,9 @@ pub fn get_all_blocks() -> Vec<Block> {
 #[api]
 #[must_use]
 pub fn get_all_block_names() -> Vec<String> {
-    let mut names = Vec::with_capacity(BlockId::COUNT as usize);
-    for raw_id in 0..BlockId::COUNT {
-        if let Some(id) = BlockId::new(raw_id) {
+    let mut names = Vec::with_capacity(get_block_count() as usize);
+    for raw_id in 0..pumpkin_data::extra_blocks::block_count() {
+        if let Some(id) = BlockId::registered(raw_id) {
             names.push(InternalBlock::from_id(id).name.to_string());
         }
     }
@@ -434,15 +422,15 @@ pub fn get_all_block_names() -> Vec<String> {
 /// Gets the total number of registered block types.
 #[api]
 #[must_use]
-pub const fn get_block_count() -> u32 {
-    BlockId::COUNT as u32
+pub fn get_block_count() -> u32 {
+    u32::from(pumpkin_data::extra_blocks::block_count())
 }
 
 /// Gets the total number of registered block states.
 #[api]
 #[must_use]
-pub const fn get_block_state_count() -> u32 {
-    InternalBlockStateId::COUNT as u32
+pub fn get_block_state_count() -> u32 {
+    u32::from(pumpkin_data::extra_blocks::state_count())
 }
 
 /// Gets all valid block states for a block type.
@@ -453,7 +441,7 @@ pub const fn get_block_state_count() -> u32 {
     reason = "the WIT signature takes ownership"
 )]
 pub fn get_states_for_block(block: Block) -> Vec<BlockState> {
-    let block_id = BlockId::new_or_air(block.id);
+    let block_id = BlockId::registered(block.id).unwrap_or(BlockId::AIR);
     let block_ref = InternalBlock::from_id(block_id);
     block_ref
         .states
@@ -466,7 +454,7 @@ pub fn get_states_for_block(block: Block) -> Vec<BlockState> {
 #[api]
 #[must_use]
 pub fn get_states_for_block_id(block_id: u16) -> Vec<BlockState> {
-    let Some(id) = BlockId::new(block_id) else {
+    let Some(id) = BlockId::registered(block_id) else {
         return Vec::new();
     };
     let block_ref = InternalBlock::from_id(id);
@@ -481,7 +469,7 @@ pub fn get_states_for_block_id(block_id: u16) -> Vec<BlockState> {
 #[api]
 #[must_use]
 pub fn get_state_ids_for_block_id(block_id: u16) -> Vec<u16> {
-    let Some(id) = BlockId::new(block_id) else {
+    let Some(id) = BlockId::registered(block_id) else {
         return Vec::new();
     };
     let block_ref = InternalBlock::from_id(id);
@@ -492,24 +480,21 @@ pub fn get_state_ids_for_block_id(block_id: u16) -> Vec<u16> {
 #[api]
 #[must_use]
 pub fn get_block_properties(state_id: u16) -> Vec<(String, String)> {
-    let bsid = InternalBlockStateId::new_or_air(state_id);
-    let block = InternalBlock::from_state_id(bsid);
-    block
-        .properties(bsid)
-        .map(|p| {
-            p.to_props()
-                .into_iter()
-                .map(|prop| (prop.key_str().to_string(), prop.value_str().to_string()))
-                .collect()
-        })
-        .unwrap_or_default()
+    let Some(bsid) = InternalBlockStateId::registered(state_id) else {
+        return Vec::new();
+    };
+    InternalBlock::from_state_id(bsid)
+        .property_pairs(bsid)
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .collect()
 }
 
 /// Gets the block type associated with a block state ID.
 #[api]
 #[must_use]
 pub fn get_block_from_state_id(state_id: u16) -> Option<Block> {
-    InternalBlockStateId::new(state_id).map(|id| Block::from(InternalBlock::from_state_id(id)))
+    InternalBlockStateId::registered(state_id)
+        .map(|id| Block::from(InternalBlock::from_state_id(id)))
 }
 
 /// Gets the block type associated with a block state.
@@ -520,7 +505,7 @@ pub fn get_block_from_state_id(state_id: u16) -> Option<Block> {
     reason = "the WIT signature takes ownership"
 )]
 pub fn get_block_from_state(state: BlockState) -> Block {
-    let bsid = InternalBlockStateId::new_or_air(state.id);
+    let bsid = InternalBlockStateId::registered(state.id).unwrap_or(InternalBlockStateId::AIR);
     Block::from(InternalBlock::from_state_id(bsid))
 }
 
@@ -532,7 +517,7 @@ pub fn get_block_from_state(state: BlockState) -> Block {
     reason = "the WIT signature takes ownership"
 )]
 pub fn get_default_state_from_block(block: Block) -> BlockState {
-    let block_id = BlockId::new_or_air(block.id);
+    let block_id = BlockId::registered(block.id).unwrap_or(BlockId::AIR);
     let block_ref = InternalBlock::from_id(block_id);
     to_block_state(block_ref.default_state, None)
 }
@@ -541,7 +526,7 @@ pub fn get_default_state_from_block(block: Block) -> BlockState {
 #[api]
 #[must_use]
 pub fn get_default_state_from_block_id(block_id: u16) -> Option<BlockState> {
-    BlockId::new(block_id).map(|id| {
+    BlockId::registered(block_id).map(|id| {
         let block = InternalBlock::from_id(id);
         to_block_state(block.default_state, None)
     })
@@ -551,7 +536,7 @@ pub fn get_default_state_from_block_id(block_id: u16) -> Option<BlockState> {
 #[api]
 #[must_use]
 pub fn get_block_state_by_id(state_id: u16) -> Option<BlockState> {
-    InternalBlockStateId::new(state_id).map(|id| {
+    InternalBlockStateId::registered(state_id).map(|id| {
         let state = InternalBlockState::from_id(id);
         to_block_state(state, None)
     })
@@ -571,7 +556,7 @@ pub fn is_block_in_tag(block_name: &str, tag: &str) -> bool {
 #[api]
 #[must_use]
 pub fn is_block_id_in_tag(block_id: u16, tag: &str) -> bool {
-    let Some(id) = BlockId::new(block_id) else {
+    let Some(id) = BlockId::registered(block_id) else {
         return false;
     };
     InternalBlock::from_id(id)
@@ -627,10 +612,7 @@ pub fn get_block_tags(block_name: &str) -> Vec<String> {
 #[api]
 #[must_use]
 pub fn is_entity_type_in_tag(entity_type_name: &str, tag: &str) -> bool {
-    let name = entity_type_name
-        .strip_prefix("minecraft:")
-        .unwrap_or(entity_type_name);
-    let Some(entity_type) = pumpkin_data::entity::EntityType::from_name(name) else {
+    let Some(entity_type) = pumpkin_data::entity::EntityType::from_name(entity_type_name) else {
         return false;
     };
     entity_type.is_tagged_with(tag).unwrap_or(false)
@@ -649,10 +631,7 @@ pub fn get_entity_types_in_tag(tag: &str) -> Vec<String> {
 #[api]
 #[must_use]
 pub fn get_entity_type_tags(entity_type_name: &str) -> Vec<String> {
-    let name = entity_type_name
-        .strip_prefix("minecraft:")
-        .unwrap_or(entity_type_name);
-    let Some(entity_type) = pumpkin_data::entity::EntityType::from_name(name) else {
+    let Some(entity_type) = pumpkin_data::entity::EntityType::from_name(entity_type_name) else {
         return Vec::new();
     };
     let entity_id = entity_type.id;

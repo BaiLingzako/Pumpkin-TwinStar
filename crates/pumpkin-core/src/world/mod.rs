@@ -393,6 +393,7 @@ pub struct World {
     handling_tick: std::sync::atomic::AtomicBool,
     /// Block ticks of the running tick, for `will_block_tick_this_tick`.
     block_ticks_this_tick: std::sync::Mutex<BlockTicksThisTick>,
+    pub(crate) twinstar_ticks: crate::twinstar::ticks::Queues,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<FxHashMap<BlockPos, BlockStateId>>,
     spawning_chunks: std::sync::Mutex<Vec<(Vector2<i32>, Arc<ChunkData>)>>,
@@ -438,7 +439,7 @@ pub struct World {
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities:
-        DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+        DashMap<Vector2<i32>, crate::twinstar::live::ChunkEntities, FxBuildHasher>,
     /// Subset of `block_entities` where `BlockEntity::is_ticking()` is true.
     ticking_block_entities:
         DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
@@ -473,6 +474,7 @@ impl Eq for World {}
 struct BlockChange {
     previous: BlockStateId,
     outgoing_entity: Option<Arc<dyn BlockEntity>>,
+    incoming_entity: Option<Arc<dyn BlockEntity>>,
 }
 
 fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
@@ -481,7 +483,10 @@ fn detach_before_callbacks(old: &Block, new: &Block) -> bool {
         || old == &Block::DECORATED_POT
         // A moving block must not be saved without its entity.
         || old == &Block::MOVING_PISTON
-        || (old.has_block_entity() && old.block_entity_type == new.block_entity_type)
+        || (old.has_block_entity()
+            && (old.id.as_u16() >= pumpkin_data::BlockId::COUNT
+                || (new.id.as_u16() >= pumpkin_data::BlockId::COUNT && new.has_block_entity())
+                || old.block_entity_type == new.block_entity_type))
 }
 
 pub(crate) enum BlockEntityLookup {
@@ -606,6 +611,7 @@ impl World {
             synced_block_event_queue: std::sync::Mutex::new(RingSet::default()),
             handling_tick: std::sync::atomic::AtomicBool::new(false),
             block_ticks_this_tick: std::sync::Mutex::default(),
+            twinstar_ticks: Default::default(),
             unsent_block_changes: std::sync::Mutex::new(FxHashMap::default()),
             block_change_buffer: std::sync::Mutex::new(Vec::new()),
             spawning_chunks: std::sync::Mutex::new(Vec::new()),
@@ -1444,12 +1450,25 @@ impl World {
 
     fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        let mut block_entities: Vec<Arc<dyn BlockEntity>> = {
+        let block_entities: Vec<_> = {
             let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
                 return;
             };
             chunk_block_entities.values().cloned().collect()
         };
+        if remove_from_world {
+            crate::twinstar::live::close_inventories(&block_entities);
+        }
+        self.sync_block_entity_batch(chunk, block_entities, remove_from_world);
+    }
+
+    fn sync_block_entity_batch(
+        &self,
+        chunk: &ChunkData,
+        mut block_entities: Vec<Arc<dyn BlockEntity>>,
+        remove_from_world: bool,
+    ) {
+        let chunk_pos = Vector2::new(chunk.x, chunk.z);
         if block_entities.is_empty() {
             return;
         }
@@ -1638,8 +1657,11 @@ impl World {
         self: &Arc<Self>,
         active_chunks: &FxHashSet<Vector2<i32>>,
     ) -> Vec<Arc<dyn BlockEntity>> {
-        let mut block_entities =
-            Self::active_block_entities(&self.ticking_block_entities, active_chunks);
+        let mut block_entities = Self::active_block_entities(
+            &self.ticking_block_entities,
+            active_chunks,
+            |chunk, out| out.extend(chunk.values().cloned()),
+        );
         let in_ring = |chunk| {
             !active_chunks.contains(&chunk) && Level::in_block_ticking_range(chunk, active_chunks)
         };
@@ -1943,6 +1965,7 @@ impl World {
         self.flush_block_entities(Self::active_block_entities(
             &self.block_entities,
             &active_chunks,
+            crate::twinstar::live::ChunkEntities::collect_changes,
         ));
         if self.level.chunk_save_hook.load().is_none() {
             self.attach_level_hooks();
@@ -3299,44 +3322,6 @@ impl World {
                     buf.into(),
                 ))
                 .await;
-
-            {
-                let held_item = existing_player.inventory.held_item();
-                let equipment_list = {
-                    let mut equipment_list =
-                        vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item.clone())];
-
-                    let equipment_guard = existing_player
-                        .inventory
-                        .entity_equipment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (slot, item_stack) in &equipment_guard.equipment {
-                        equipment_list.push((slot.discriminant(), item_stack.clone()));
-                    }
-                    equipment_list
-                };
-
-                let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-                    .iter()
-                    .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
-                    .collect();
-
-                let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
-
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-                    target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: (&held_item).into(),
-                    slot: 0,
-                    selected_slot: 0,
-                    container_id: 0,
-                };
-
-                player
-                    .client
-                    .enqueue_packet_editioned(&je_packet, &be_mob_equipment)
-                    .await;
-            }
         }
         player.send_client_information();
 
@@ -4629,7 +4614,14 @@ impl World {
     ) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
-            entity.get_entity().entity_type.id.to_string(),
+            {
+                let kind = entity.get_entity().entity_type;
+                if usize::from(kind.id) < EntityType::ALL.len() {
+                    kind.id.to_string()
+                } else {
+                    kind.full_key()
+                }
+            },
             entity.get_entity().pos.load(),
             self.clone(),
         );
@@ -4894,7 +4886,10 @@ impl World {
                 continue;
             }
             self.level.read_chunk_sync(chunk_pos, |chunk| {
-                self.sync_block_entities_to_chunk(chunk, true);
+                let ordinary = self.block_entities.get(chunk_pos)
+                    .map(|live| live.for_unwatch())
+                    .unwrap_or_default();
+                self.sync_block_entity_batch(chunk, ordinary, true);
             });
         }
     }
@@ -4970,6 +4965,7 @@ impl World {
             .unwrap_or(BlockChange {
                 previous: Block::AIR.default_state.id,
                 outgoing_entity: None,
+                incoming_entity: None,
             });
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
     }
@@ -5059,27 +5055,81 @@ impl World {
         block_state_id: BlockStateId,
         condition: impl FnOnce(BlockStateId) -> bool,
     ) -> Option<BlockChange> {
-        self.write_block_state_checked(position, block_state_id, condition, |_| true)
+        self.write_block_state_checked(
+            position,
+            block_state_id,
+            None,
+            |_, old| condition(old),
+            |_| true,
+        )
+    }
+
+    pub(crate) fn set_block_with_data_if(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        state: BlockStateId,
+        flags: BlockFlags,
+        initial: Option<&NbtCompound>,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
+        let Some(tag) = initial else {
+            return self.set_block_state_if(position, state, flags, condition);
+        };
+        let block = state.to_block();
+        if !self.is_in_build_limit(*position)
+            || block.id.as_u16() < pumpkin_data::BlockId::COUNT
+            || !block.has_block_entity()
+        {
+            return None;
+        }
+        let prepared = crate::twinstar::attachment::Prepared::new(block, *position, Some(tag));
+        let change = self.write_block_state_checked(
+            position,
+            state,
+            Some(prepared),
+            |_, old| condition(old),
+            |_| true,
+        )?;
+        Some(self.on_block_state_set(position, change, state, flags))
+    }
+
+    pub(crate) fn set_block_in_loaded_chunk(
+        self: &Arc<Self>,
+        owner: &ChunkData,
+        position: &BlockPos,
+        state: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        let change = self.write_block_state_checked(
+            position,
+            state,
+            None,
+            |chunk, _| std::ptr::eq(chunk, owner),
+            |_| true,
+        )?;
+        Some(self.on_block_state_set(position, change, state, flags))
     }
 
     fn write_block_state_checked(
         &self,
         position: &BlockPos,
         block_state_id: BlockStateId,
-        condition: impl FnOnce(BlockStateId) -> bool,
+        prepared: Option<crate::twinstar::attachment::Prepared>,
+        condition: impl FnOnce(&ChunkData, BlockStateId) -> bool,
         matches_heart: impl Fn(Option<&Arc<dyn BlockEntity>>) -> bool,
     ) -> Option<BlockChange> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
             .read_chunk_sync(&chunk_coordinate, |chunk| {
                 let mut outgoing_entity = None;
+                let mut incoming_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,
                     relative.y,
                     relative.z as usize,
                     block_state_id,
                     |old| {
-                        if !condition(old) {
+                        if !condition(chunk, old) {
                             return false;
                         }
                         let old_block = old.to_block();
@@ -5124,6 +5174,17 @@ impl World {
                                 removed.or_else(|| saved.as_ref().and_then(block_entity_from_nbt));
                             self.custom_block_entity_data.remove(position);
                         }
+                        if old_block != new_block
+                            && new_block.id.as_u16() >= pumpkin_data::BlockId::COUNT
+                            && new_block.has_block_entity()
+                        {
+                            let initial = prepared.unwrap_or_else(|| {
+                                crate::twinstar::attachment::Prepared::new(
+                                    new_block, *position, None,
+                                )
+                            });
+                            incoming_entity = Some(initial.install(self, chunk));
+                        }
                         true
                     },
                 )?;
@@ -5134,6 +5195,7 @@ impl World {
                 Some(BlockChange {
                     previous: replaced_block_state_id,
                     outgoing_entity,
+                    incoming_entity,
                 })
             })
             .flatten()
@@ -5198,7 +5260,10 @@ impl World {
                 return replaced_block_state_id;
             };
             if current.to_block() != new_block
-                || (new_block.has_block_entity() && self.get_block_entity(position).is_some())
+                || (new_block.has_block_entity()
+                    && self.get_block_entity(position).is_some_and(|current| {
+                        change.incoming_entity.as_ref().is_none_or(|own| !Arc::ptr_eq(own, &current))
+                    }))
             {
                 // The nested write only saw the intermediate state, not the departing block entity.
                 if flags.contains(BlockFlags::NOTIFY_LISTENERS) {
@@ -5601,7 +5666,8 @@ impl World {
         let change = self.write_block_state_checked(
             position,
             replacement,
-            |id| id == expected,
+            None,
+            |_, id| id == expected,
             |live| match (heart, live) {
                 (Some(expected), Some(current)) => Arc::ptr_eq(expected, current),
                 (None, None) => true,
@@ -6129,21 +6195,22 @@ impl World {
         (!event.cancelled() && self.get_block_state_id(position) == state_id).then_some(event)
     }
 
-    fn active_block_entities(
-        entities: &DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>, FxBuildHasher>,
+    fn active_block_entities<T>(
+        entities: &DashMap<Vector2<i32>, T, FxBuildHasher>,
         active_chunks: &FxHashSet<Vector2<i32>>,
+        collect: impl Fn(&T, &mut Vec<Arc<dyn BlockEntity>>),
     ) -> Vec<Arc<dyn BlockEntity>> {
         let mut snapshot = Vec::new();
         if entities.len() < active_chunks.len() {
             for chunk in entities {
                 if active_chunks.contains(chunk.key()) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(chunk.value(), &mut snapshot);
                 }
             }
         } else {
             for pos in active_chunks {
                 if let Some(chunk) = entities.get(pos) {
-                    snapshot.extend(chunk.values().cloned());
+                    collect(chunk.value(), &mut snapshot);
                 }
             }
         }
@@ -6162,6 +6229,7 @@ impl World {
             let pos = be.get_position();
             // The chunk may have unloaded since the entity was collected.
             if let Some(state_id) = self.get_block_state_id_if_loaded(&pos) {
+                crate::twinstar::ticks::inventory_changed(self, &pos, state_id);
                 self.update_neighbour_for_output_signal(&pos, state_id.to_block());
             }
         }
@@ -6210,6 +6278,11 @@ impl World {
         tag: &NbtCompound,
     ) -> Option<bool> {
         let existing = self.get_block_entity(&pos)?;
+        if let Some(tile) = existing.as_any().downcast_ref::<crate::twinstar::attachment::Attachment>() {
+            let changed = tile.load(self, &existing, tag)?;
+            self.notify_block_entity_load(pos);
+            return Some(changed);
+        }
         let mut before = NbtCompound::new();
         existing.write_nbt(&mut before);
 
@@ -6254,13 +6327,16 @@ impl World {
         if changed {
             reloaded.set_changed(self);
         }
+        self.notify_block_entity_load(pos);
+        Some(changed)
+    }
+
+    fn notify_block_entity_load(self: &Arc<Self>, pos: BlockPos) {
         let current_state_id = self.get_block_state_id(&pos);
         self.send_block_updated(&pos, current_state_id, current_state_id);
         if current_state_id.has_analog_output_signal() {
             self.update_neighbour_for_output_signal(&pos, Block::from_state_id(current_state_id));
         }
-
-        Some(changed)
     }
 
     /// Mirrors `BlockInput.place(level, pos, update)`.
@@ -6548,6 +6624,9 @@ impl World {
         chunk_data_nbt: Option<&NbtCompound>,
     ) -> Option<NbtCompound> {
         let chunk_data_nbt = chunk_data_nbt?;
+        if block_entity.as_any().is::<crate::twinstar::attachment::Attachment>() {
+            return Some(block_entity_nbt(block_entity));
+        }
         // Spawner and vault client tags omit persistent server data.
         if matches!(
             block_entity.resource_location(),
@@ -6631,6 +6710,13 @@ impl World {
     }
 
     pub fn add_block_entity(&self, block_entity: Arc<dyn BlockEntity>) {
+        if block_entity
+            .as_any()
+            .is::<crate::twinstar::attachment::Attachment>()
+        {
+            crate::twinstar::attachment::place(self, block_entity);
+            return;
+        }
         if let Some(weak) = self.weak_self() {
             // Only live NBT applications resolve sign text. Pending chunk entities
             // load their text before receiving a level in vanilla.
@@ -6687,15 +6773,15 @@ impl World {
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
-        self.store_block_entity_nbt(block_pos, nbt, None);
+        self.store_block_entity_nbt(block_pos, nbt.clone(), None);
     }
 
-    fn store_block_entity_nbt(
+    pub(crate) fn store_block_entity_nbt(
         &self,
         block_pos: BlockPos,
-        nbt: &NbtCompound,
+        nbt: NbtCompound,
         expected: Option<&Arc<dyn BlockEntity>>,
-    ) {
+    ) -> bool {
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
             let mut pending = chunk
@@ -6708,15 +6794,31 @@ impl World {
                     .get_live_block_entity(&block_pos)
                     .is_some_and(|live| Arc::ptr_eq(&live, expected))
             {
-                return;
+                return false;
             }
-            pending.insert(block_pos, nbt.clone());
+            let attachment = expected.and_then(|entity| {
+                entity.as_any().downcast_ref::<crate::twinstar::attachment::Attachment>()
+            });
+            if attachment.is_some_and(|a| !a.is_current(&nbt)) {
+                return false;
+            }
+            if let Some(a) = attachment
+                && pending.get(&block_pos).is_some_and(|saved| a.saved_inventory_is_newer(saved, &nbt))
+            {
+                return true;
+            }
+            let previous = pending.insert(block_pos, nbt);
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
             chunk.mark_dirty(true);
-            self.pending_block_entity_migrations.push(chunk_pos);
-        });
+            drop(pending);
+            drop(previous);
+            if attachment.is_none() {
+                self.pending_block_entity_migrations.push(chunk_pos);
+            }
+            true
+        }).unwrap_or(false)
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
@@ -6853,7 +6955,7 @@ impl World {
             block_pos,
             block_entity_nbt.as_ref(),
         ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
+            self.store_block_entity_nbt(block_pos, full_nbt, Some(block_entity));
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
@@ -6861,7 +6963,7 @@ impl World {
         }
     }
 
-    fn broadcast_block_entity_update(
+    pub(crate) fn broadcast_block_entity_update(
         &self,
         chunk_pos: Vector2<i32>,
         block_pos: BlockPos,

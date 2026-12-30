@@ -3,6 +3,7 @@
 interface server {
     use advancement.{advancement-info};
     use common.{game-mode};
+    use common.{hand};
     use datapack.{datapack-info};
     use enchantments.{custom-enchantment};
     use permission.{permission};
@@ -16,6 +17,7 @@ interface server {
     use %world.{generator-phases};
     use datapack.{datapack-manager};
     use enchantments.{enchantment-manager};
+    use item-stack.{item-stack};
     use player.{player};
     use recipe.{recipe-manager};
     use text.{text-component};
@@ -190,6 +192,9 @@ interface server {
         get-player-by-name: func(name: string) -> option<player>;
         /// Searches for a player by their UUID string.
         get-player-by-uuid: func(id: uuid) -> option<player>;
+        /// Subscribe on first call and drain completed timed uses of the caller's own items.
+        /// Returns the missed count and at most 256 (player, hand, original stack) snapshots.
+        take-completed-item-uses: func(maximum: u32) -> tuple<u32, list<tuple<player, hand, item-stack>>>;
         /// Returns a list of all worlds on this server.
         get-all-worlds: func() -> list<%world>;
         /// Gets a world by its dimension name (e.g., `"minecraft:overworld"`) or custom world name (e.g., `"world"`, `"arena_1"`).

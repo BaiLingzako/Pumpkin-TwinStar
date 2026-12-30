@@ -5,7 +5,6 @@ interface %world {
     use attributes.{attribute-modifier};
     use attributes.{modifier-operation};
     use biomes.{biome};
-    use block-entity.{block-entity};
     use block-entity.{block-entity-type};
     use block-entity.{command-block-entity};
     use common.{block-pos};
@@ -23,6 +22,8 @@ interface %world {
     use status-effect.{status-effect-instance};
     use status-effect.{status-effect-type};
     use uuid.{uuid};
+    use block-entity.{block-entity};
+    use block-entity.{container-block-entity};
     use item-stack.{item-stack};
     use scoreboard.{scoreboard};
     use text.{text-component};
@@ -533,6 +534,10 @@ interface %world {
         get-id: func() -> u32;
         get-uuid: func() -> uuid;
         get-type: func() -> entity-type;
+        get-type-key: func() -> string;
+        get-tracking-data: func() -> option<list<u8>>;
+        set-tracking-data: func(data: list<u8>) -> bool;
+        send-tracking-payload: func(channel: string, data: list<u8>) -> bool;
         get-position: func() -> position;
         get-world: func() -> %world;
         get-yaw: func() -> f32;
@@ -700,6 +705,13 @@ interface %world {
         get-block-state: func(pos: block-pos) -> block-state;
         /// Sets the block state at the specified position.
         set-block-state: async func(pos: block-pos, state: u16, update-flags: block-flags);
+        /// Queue a tick for a loaded block of this plugin. Delay 1..255. Duplicates keep the original time.
+        schedule-block-tick: func(pos: block-pos, expected: u16, delay-ticks: u8) -> bool;
+        /// Drain up to 1024 notices for this world and plugin, with live states. Random sampling starts
+        /// on the first random call. Samples may be dropped. Only undelivered scheduled ticks persist.
+        take-block-ticks: func(random: bool, maximum: u32) -> list<tuple<block-pos, u16>>;
+        /// Writes a different state only if the current state still equals expected.
+        set-block-state-if: async func(pos: block-pos, expected: u16, state: u16, update-flags: block-flags) -> bool;
         /// Breaks the block at the specified position, playing break particles/sounds and optionally dropping its loot.
         break-block: async func(pos: block-pos, drop-items: bool, update-flags: block-flags) -> bool;
         /// Breaks the block at the specified position with an optional player/entity cause (`World::break_block`),
@@ -829,6 +841,14 @@ interface %world {
         ray-trace-entities: func(start: position, end: position) -> list<ray-trace-entity-result>;
         /// Returns the block entity at the specified position, if any.
         get-block-entity: func(pos: block-pos) -> option<block-entity-type>;
+        get-block-entity-ref: func(pos: block-pos) -> option<block-entity>;
+        get-block-container: func(pos: block-pos) -> option<container-block-entity>;
+        /// Opens an attached inventory using a matching vanilla grid. Returns the screen ID on success.
+        open-block-container: async func(pos: block-pos, viewer: entity, title: text-component, columns: u8) -> option<u8>;
+        /// Open a menu in the caller's namespace. Its slot count must match the attached inventory.
+        open-block-menu: async func(pos: block-pos, viewer: entity, title: text-component, key: string) -> option<u8>;
+        /// Return the bound menu key, position and screen ID in this world, if still valid.
+        get-open-block-menu: func(viewer: entity) -> option<tuple<string, block-pos, u8>>;
         /// Returns the raw NBT bytes of the block entity at the given position, if any.
         get-block-entity-nbt: func(pos: block-pos) -> option<list<u8>>;
         /// Restores a block entity from raw NBT bytes at the given position.
@@ -885,6 +905,7 @@ interface %world {
         play-sound-with-seed: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);
         /// Spawns particles with Java `CParticle` extra data bytes and long-distance force flag (Java Edition only).
         spawn-particle-raw: func(particle: particle, force: bool, pos: position, offset: position, max-speed: f32, count: s32, data: list<u8>);
+        spawn-entity-by-key: async func(key: string, pos: position, id: option<uuid>, yaw: f32, pitch: f32) -> option<entity>;
         /// Spawns an entity of the specified type at the given position and rotation using an explicit UUID.
         spawn-entity-with-uuid: async func(entity-type: entity-type, pos: position, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
         /// Spawns a dropped item entity with an explicit UUID, position, and rotation.
@@ -927,6 +948,8 @@ interface %world {
         get-world: func() -> %world;
         /// Returns whether this chunk is currently loaded in memory.
         is-loaded: func() -> bool;
+        /// Send to this world's chunk audience. A successful call does not imply delivery.
+        send-tracking-payload: func(channel: string, data: list<u8>) -> bool;
         /// Returns whether this chunk is marked as force-loaded.
         is-force-loaded: func() -> bool;
         /// Sets whether this chunk is marked as force-loaded.
@@ -968,6 +991,8 @@ interface %world {
         /// Gets the block entity at the specified position relative to the chunk, if any.
         /// X and Z must be in the range [0, 15].
         get-block-entity: func(pos: block-pos) -> option<block-entity-type>;
+        /// Snapshot of block entity world positions and full type keys in this loaded chunk.
+        get-block-entities: func() -> list<tuple<block-pos, string>>;
         /// Gets the highest non-air block Y coordinate at the specified X and Z relative to the chunk.
         /// X and Z must be in the range [0, 15].
         get-top-block-y: func(x: s32, z: s32) -> s32;

@@ -324,15 +324,30 @@ impl CommandExecutor for CloneExecutor {
 
         let mut count = 0;
         for info in &block_info_list {
-            let replaced =
-                to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags);
+            let replaced = if info.state_id.as_u16() >= BlockStateId::COUNT
+                && let Some(tag) = &info.block_entity_nbt
+            {
+                to_world
+                    .set_block_with_data_if(
+                        &info.dest_pos,
+                        info.state_id,
+                        default_update_flags,
+                        Some(tag),
+                        |_| true,
+                    )
+                    .ok_or_else(|| FAILED_ERROR.create_without_context())?
+            } else {
+                to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags)
+            };
             if replaced != info.state_id {
                 count += 1;
             }
         }
 
         for info in &block_info_list[be_start..be_end] {
-            if let Some(tag) = &info.block_entity_nbt {
+            if info.state_id.as_u16() < BlockStateId::COUNT
+                && let Some(tag) = &info.block_entity_nbt
+            {
                 let _ = to_world.load_block_entity_nbt(info.dest_pos, tag);
             }
             to_world.set_block_state(&info.dest_pos, info.state_id, default_update_flags);

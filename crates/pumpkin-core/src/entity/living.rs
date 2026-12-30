@@ -1115,6 +1115,38 @@ impl LivingEntity {
         self.apply_and_send_equipment_attribute_modifiers(&equipment);
     }
 
+    pub(crate) fn try_pairing_equipment(
+        &self,
+        player: Option<&crate::entity::player::Player>,
+    ) -> Vec<(i8, ItemStackSerializer<'static>)> {
+        let mut items = Vec::new();
+        if let Ok(gear) = self.entity_equipment.try_lock() {
+            for (slot, stack) in &gear.equipment {
+                if !stack.is_empty() && !(player.is_some() && *slot == EquipmentSlot::MAIN_HAND) {
+                    items.push((
+                        slot.discriminant(),
+                        ItemStackSerializer::from(stack.clone()),
+                    ));
+                }
+            }
+        }
+        if let Some(player) = player {
+            let inventory = player.inventory();
+            let hand = match inventory.main_inventory.try_read() {
+                Ok(items) => Some(items[usize::from(inventory.get_selected_slot())].clone()),
+                Err(_) => self
+                    .reported_equipment
+                    .try_lock()
+                    .ok()
+                    .and_then(|last| last.get(&EquipmentSlot::MAIN_HAND).cloned()),
+            };
+            if let Some(stack) = hand.filter(|item| !item.is_empty()) {
+                items.push((EquipmentSlot::MAIN_HAND.discriminant(), stack.into()));
+            }
+        }
+        items
+    }
+
     pub(crate) fn report_equipment_changes(&self, player: &crate::entity::player::Player) {
         let mut changed = Vec::new();
         let reported = self
@@ -1306,7 +1338,7 @@ impl LivingEntity {
             return;
         };
         player.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::ThrownItemPickedUpByEntity {
-            entity_type: format!("minecraft:{}", self.entity.entity_type.resource_name),
+            entity_type: self.entity.entity_type.full_key(),
             item_id: stack.item.registry_key.to_string(),
             is_baby: self.is_baby(),
             player_wearing_safe_armor: crate::entity::mob::piglin_ai::PiglinAi::is_wearing_safe_armor(&player.living_entity),
@@ -3726,10 +3758,9 @@ impl LivingEntity {
                         pending.push(trigger);
                     }
                 };
-                let resource_name = self.entity.entity_type.resource_name;
                 let distance = killer_player.position() - self.entity.pos.load();
                 credit(AdvancementTrigger::PlayerKilledEntity {
-                    entity_type_resource: format!("minecraft:{resource_name}"),
+                    entity_type_resource: self.entity.entity_type.full_key(),
                     horizontal_distance: distance.horizontal_length(),
                     absolute_distance: distance.length(),
                     damage_type,
@@ -3752,10 +3783,9 @@ impl LivingEntity {
                     .take()
             })
             .unwrap_or_else(|| {
-                format!(
-                    "minecraft:entities/{}",
-                    self.get_entity().entity_type.resource_name
-                )
+                let name = self.entity.entity_type.resource_name;
+                let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
+                format!("{namespace}:entities/{path}")
             });
         let world = self.entity.world.load();
         if let Some(loot_table) = world.get_loot_table(&key) {
@@ -5522,7 +5552,7 @@ impl EntityBase for LivingEntity {
                 if let Some(player) = caller.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
-                            item_id: format!("minecraft:{}", item.item.registry_key),
+                            item_id: item.item.full_key(),
                         },
                     );
 
@@ -5550,6 +5580,9 @@ impl EntityBase for LivingEntity {
                             .set_stack_in_hand(hand, finish_using(current));
                     }
                     player.apply_use_cooldown(item);
+                    if item.item.id >= pumpkin_data::item::Item::VANILLA_COUNT {
+                        crate::twinstar::record_completed_use(player, hand, item);
+                    }
                 }
 
                 self.clear_active_hand();
@@ -5612,6 +5645,10 @@ impl EntityBase for LivingEntity {
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         Some(self)
+    }
+
+    fn can_hit(&self) -> bool {
+        usize::from(self.entity.entity_type.id) >= EntityType::ALL.len() && self.is_alive()
     }
 
     fn is_pushable(&self) -> bool {

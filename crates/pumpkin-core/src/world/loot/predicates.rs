@@ -523,42 +523,33 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                 )
             }),
             "state" | "properties" => expected.as_object().is_some_and(|expected| {
-                expected.is_empty()
-                    || (!block.property_slots.is_empty() && {
-                        expected.iter().all(|(key, expected)| {
-                            let key = key.strip_prefix("minecraft:").unwrap_or(key);
-                            block
-                                .property_values(state.id)
-                                .find(|property| property.key_str() == key)
-                                .is_some_and(|actual| {
-                                    if let Some(expected) = expected.as_str() {
-                                        return actual.value_str() == expected;
-                                    }
-                                    let Some(bounds) = expected.as_object() else {
-                                        return false;
-                                    };
-                                    actual.value_str().parse::<i32>().is_ok_and(|actual| {
-                                        bounds.iter().all(|(bound, expected)| {
-                                            let bound =
-                                                bound.strip_prefix("minecraft:").unwrap_or(bound);
-                                            expected
-                                                .as_str()
-                                                .and_then(|value| value.parse::<i32>().ok())
-                                                .or_else(|| {
-                                                    expected
-                                                        .as_i64()
-                                                        .and_then(|v| i32::try_from(v).ok())
-                                                })
-                                                .is_some_and(|expected| match bound {
-                                                    "min" => actual >= expected,
-                                                    "max" => actual <= expected,
-                                                    _ => false,
-                                                })
-                                        })
+                expected.iter().all(|(key, expected)| {
+                    let key = key.strip_prefix("minecraft:").unwrap_or(key);
+                    block.property_value(state.id, key).is_some_and(|actual| {
+                        if let Some(expected) = expected.as_str() {
+                            return actual == expected;
+                        }
+                        let Some(bounds) = expected.as_object() else {
+                            return false;
+                        };
+                        actual.parse::<i32>().is_ok_and(|actual| {
+                            bounds.iter().all(|(bound, expected)| {
+                                let bound = bound.strip_prefix("minecraft:").unwrap_or(bound);
+                                expected
+                                    .as_str()
+                                    .and_then(|value| value.parse::<i32>().ok())
+                                    .or_else(|| {
+                                        expected.as_i64().and_then(|v| i32::try_from(v).ok())
                                     })
-                                })
+                                    .is_some_and(|expected| match bound {
+                                        "min" => actual >= expected,
+                                        "max" => actual <= expected,
+                                        _ => false,
+                                    })
+                            })
                         })
                     })
+                })
             }),
             "nbt" => {
                 if let (Some(world), Some(pos)) = (params.world, params.position) {

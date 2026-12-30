@@ -109,7 +109,7 @@ use std::{
 };
 
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::tick::{MAX_SCHEDULED_TICKS_PER_TICK, OrderedTick, ScheduledTick, TickPriority};
 
@@ -124,6 +124,7 @@ struct ChunkTickSchedulerInner<T> {
     queued_ticks: FxHashSet<(BlockPos, T)>,
     /// Loaded ticks waiting for the level tick, vanilla `LevelChunkTicks.pendingTicks`.
     pending: Vec<ScheduledTick<T>>,
+    deferred: Option<Box<FxHashMap<(BlockPos, T), u64>>>,
     /// Level tick of the last schedule or step, used to save delays. Under the same lock
     /// as the queue, so a save sees both from the same moment.
     now: i64,
@@ -193,7 +194,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         let mut inner = self.lock();
         inner.now = now;
         inner.unpack(now - 1);
-        !inner.queued_ticks.is_empty()
+        !inner.queue.is_empty()
     }
 
     /// Advances the save clock of a chunk that doesn't tick, without running anything.
@@ -201,7 +202,7 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
     pub fn advance_clock(&self, now: i64) -> bool {
         let mut inner = self.lock();
         inner.now = now;
-        !inner.queued_ticks.is_empty()
+        !inner.queue.is_empty() || !inner.pending.is_empty()
     }
 
     pub fn schedule_tick(&self, tick: &ScheduledTick<&'a T>, now: i64, sub_tick_order: i64) {
@@ -216,6 +217,37 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
                 value: tick.value,
             }));
         }
+    }
+
+    /// Hold an already due tick for asynchronous delivery. Duplicate notifications coalesce.
+    pub fn defer(&self, pos: BlockPos, value: &'a T, ticket: u64) -> bool {
+        let mut inner = self.lock();
+        let key = (pos, value);
+        if !inner.queued_ticks.insert(key) {
+            if inner.deferred.as_ref().is_some_and(|m| m.contains_key(&key)) {
+                return false;
+            }
+            // A later schedule raced the handoff from drain_due. Keep the earlier tick.
+            inner.queue.retain(|Reverse(tick)| (tick.position, tick.value) != key);
+            inner.pending.retain(|tick| (tick.position, tick.value) != key);
+        }
+        inner.deferred.get_or_insert_with(Box::default).insert(key, ticket);
+        true
+    }
+
+    pub fn claim(&self, pos: BlockPos, value: &'a T, ticket: u64) -> bool {
+        let mut inner = self.lock();
+        let Some(deferred) = &mut inner.deferred else {
+            return false;
+        };
+        if let std::collections::hash_map::Entry::Occupied(slot) = deferred.entry((pos, value))
+            && *slot.get() == ticket
+        {
+            slot.remove();
+            inner.queued_ticks.remove(&(pos, value));
+            return true;
+        }
+        false
     }
 
     pub fn is_scheduled(&self, pos: BlockPos, value: &T) -> bool {
@@ -237,13 +269,17 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             .queue
             .retain(|Reverse(tick)| !contains(&tick.position));
         inner.pending.retain(|tick| !contains(&tick.position));
+        if let Some(deferred) = &mut inner.deferred {
+            deferred.retain(|(position, _), _| !contains(position));
+        }
         inner
             .queued_ticks
             .retain(|(position, _)| !contains(position));
     }
 
     pub fn has_ticks(&self) -> bool {
-        !self.lock().queued_ticks.is_empty()
+        let inner = self.lock();
+        !inner.queue.is_empty() || !inner.pending.is_empty()
     }
 
     /// Ticks to save, with delays from the last known level tick. Vanilla `pack`: pending
@@ -263,6 +299,16 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
             position: tick.position,
             value: tick.value,
         }));
+        if let Some(deferred) = inner.deferred.as_deref().filter(|map| !map.is_empty()) {
+            let mut due = deferred.iter().collect::<Vec<_>>();
+            due.sort_unstable_by_key(|(_, id)| **id);
+            res.extend(due.into_iter().map(|(&(position, value), _)| ScheduledTick {
+                delay: 1,
+                priority: TickPriority::Normal,
+                position,
+                value,
+            }));
+        }
         res
     }
 }
@@ -292,6 +338,7 @@ impl<T> Default for ChunkTickScheduler<T> {
                 queue: BinaryHeap::new(),
                 queued_ticks: FxHashSet::default(),
                 pending: Vec::new(),
+                deferred: None,
                 now: 0,
             }),
         }

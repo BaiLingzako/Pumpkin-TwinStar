@@ -47,7 +47,7 @@ impl EntityDataImpl {
     pub fn get_entity_type(&self) -> Option<&'static crate::entity_type::EntityType> {
         self.entity_type.or_else(|| {
             let id = self.nbt.as_ref()?.get_string("id")?;
-            crate::entity_type::EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))
+            crate::entity_type::EntityType::from_name(id)
         })
     }
 
@@ -56,8 +56,7 @@ impl EntityDataImpl {
             return None;
         };
         let id = c.get_string("id")?;
-        let entity_type =
-            crate::entity_type::EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id))?;
+        let entity_type = crate::entity_type::EntityType::from_name(id)?;
         let mut nbt = c.clone();
         nbt.child_tags.remove("id");
         Some(Self {
@@ -70,7 +69,7 @@ impl DataComponentImpl for EntityDataImpl {
     fn write_data(&self) -> NbtTag {
         let mut out = self.nbt.clone().unwrap_or_default();
         if let Some(et) = self.get_entity_type() {
-            out.put_string("id", format!("minecraft:{}", et.resource_name));
+            out.put_string("id", et.full_key());
             NbtTag::Compound(out)
         } else if out.is_empty() {
             NbtTag::End

@@ -14189,7 +14189,7 @@ impl EntityType {
         &Self::ZOMBIE_VILLAGER,
         &Self::ZOMBIFIED_PIGLIN,
     ];
-    pub const fn from_raw(id: u16) -> Option<&'static Self> {
+    pub fn from_raw(id: u16) -> Option<&'static Self> {
         match id {
             0 => Some(&Self::ACACIA_BOAT),
             1 => Some(&Self::ACACIA_CHEST_BOAT),
@@ -14354,11 +14354,11 @@ impl EntityType {
             158 => Some(&Self::ZOMBIE_NAUTILUS),
             159 => Some(&Self::ZOMBIE_VILLAGER),
             160 => Some(&Self::ZOMBIFIED_PIGLIN),
-            _ => None,
+            _ => crate::extra_entities::by_id(id),
         }
     }
-    pub fn from_name(name: &str) -> Option<&'static Self> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+    pub fn from_name(key: &str) -> Option<&'static Self> {
+        let name = key.strip_prefix("minecraft:").unwrap_or(key);
         match name {
             "acacia_boat" => Some(&Self::ACACIA_BOAT),
             "acacia_chest_boat" => Some(&Self::ACACIA_CHEST_BOAT),
@@ -14523,7 +14523,7 @@ impl EntityType {
             "zombie_nautilus" => Some(&Self::ZOMBIE_NAUTILUS),
             "zombie_villager" => Some(&Self::ZOMBIE_VILLAGER),
             "zombified_piglin" => Some(&Self::ZOMBIFIED_PIGLIN),
-            _ => None,
+            _ => crate::extra_entities::by_name(key),
         }
     }
     #[must_use]

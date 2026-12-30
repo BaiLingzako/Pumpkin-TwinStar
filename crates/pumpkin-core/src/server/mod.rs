@@ -269,7 +269,7 @@ impl Server {
             Ok(mut level_info) => {
                 DatapackManager::configure_world_packs(&world_path, &mut level_info, false);
                 let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
-                if dat_path.exists() {
+                if crate::twinstar::plan().is_none() && dat_path.exists() {
                     let backup_path = world_path.join(LEVEL_DAT_BACKUP_FILE_NAME);
                     if let Err(err) = fs::copy(&dat_path, &backup_path) {
                         warn!("Failed to create backup {LEVEL_DAT_BACKUP_FILE_NAME}: {err}");
@@ -297,7 +297,9 @@ impl Server {
                     disabled: basic_config.initial_disabled_packs.clone(),
                 };
                 DatapackManager::configure_world_packs(&world_path, &mut default_data, true);
-                AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
+                if crate::twinstar::plan().is_none() {
+                    AnvilLevelInfo.write_world_info(&default_data, &world_path)?;
+                }
                 default_data
             }
             Err(
@@ -323,7 +325,9 @@ impl Server {
         let mut level_info = level_info;
         if basic_config.hardcore {
             level_info.enable_hardcore();
-            if let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path) {
+            if crate::twinstar::plan().is_none()
+                && let Err(err) = AnvilLevelInfo.write_world_info(&level_info, &world_path)
+            {
                 error!("Failed to persist hardcore difficulty fix: {err}");
             }
         }
@@ -864,6 +868,9 @@ impl Server {
             .find(|world| same_folder(&world.level.level_folder.root_folder, path))
         {
             return Ok(Some(world.level_info.clone()));
+        }
+        if self.plugin_manager.twinstar.is_some() && !same_folder(path, &self.basic_config.get_world_path()) {
+            return Err("TwinStar requires the registered storage root".into());
         }
         let info = match AnvilLevelInfo.read_world_info(path) {
             Ok(info) => info,

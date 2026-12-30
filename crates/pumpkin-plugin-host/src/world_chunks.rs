@@ -4,7 +4,7 @@ use crate::{
     world::BiomeIndex,
     world_blocks::{Block, BlockState, to_block_state},
 };
-use pumpkin_core::{entity::EntityBase, world::World as CoreWorld};
+use pumpkin_core::{entity::EntityBase, twinstar::attachment, world::World as CoreWorld};
 use pumpkin_data::{BlockId, BlockStateId};
 use pumpkin_macros::api;
 use pumpkin_util::math::{position::BlockPos as InternalBlockPos, vector2::Vector2};
@@ -167,6 +167,14 @@ impl ChunkHandle {
         self.0.1.upgrade().is_some()
     }
 
+    /// Send to this world's chunk audience. A successful call does not imply delivery.
+    #[must_use]
+    pub fn send_tracking_payload(&self, channel: &str, data: &[u8]) -> bool {
+        self.0.1.upgrade().is_some_and(|chunk| {
+            pumpkin_core::twinstar::replica::broadcast_chunk(&self.0.0, &chunk, channel, data)
+        })
+    }
+
     /// Returns whether this chunk is marked as force-loaded.
     #[must_use]
     pub fn is_force_loaded(&self) -> bool {
@@ -284,16 +292,11 @@ impl ChunkHandle {
     /// X and Z must be in the range [0, 15].
     pub fn set_block_state(&self, pos: BlockPos, state: u16) -> HostResult<()> {
         let chunk_data = self.loaded_data()?;
-        let state = BlockStateId::new(state).ok_or("Invalid BlockStateId")?;
-        let replaced =
-            chunk_data.set_block_absolute_y(pos.x as usize, pos.y, pos.z as usize, state);
-        if replaced != state {
-            chunk_data.mark_dirty(true);
-            let absolute_pos =
-                InternalBlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
-            self.0.0.register_block_change(absolute_pos, state);
+        let state = BlockStateId::registered(state).ok_or("Invalid BlockStateId")?;
+        if !(0..16).contains(&pos.x) || !(0..16).contains(&pos.z) {
+            return Err("Chunk X and Z must be relative coordinates");
         }
-        Ok(())
+        attachment::write_chunk(&self.0.0, &chunk_data, pos.into(), state)
     }
 
     /// Gets the block at the specified position relative to the chunk.
@@ -314,7 +317,7 @@ impl ChunkHandle {
         reason = "the WIT signature takes ownership"
     )]
     pub fn set_block(&self, pos: BlockPos, block: Block) -> HostResult<()> {
-        let block_id = BlockId::new_or_air(block.id);
+        let block_id = BlockId::registered(block.id).ok_or("Invalid BlockId")?;
         let default_state_id = pumpkin_data::Block::from_id(block_id)
             .default_state
             .id
@@ -325,7 +328,7 @@ impl ChunkHandle {
     /// Sets the block by block ID at the specified position relative to the chunk using its default state.
     /// X and Z must be in the range [0, 15].
     pub fn set_block_by_id(&self, pos: BlockPos, block_id: u16) -> HostResult<()> {
-        let id = BlockId::new(block_id).ok_or("Invalid BlockId")?;
+        let id = BlockId::registered(block_id).ok_or("Invalid BlockId")?;
         let default_state_id = pumpkin_data::Block::from_id(id).default_state.id.as_u16();
         self.set_block_state(pos, default_state_id)
     }
@@ -384,6 +387,17 @@ impl ChunkHandle {
             .0
             .get_block_entity(&absolute_pos)
             .and_then(BlockEntityType::from_entity))
+    }
+
+    /// Snapshot of block entity world positions and full type keys in this loaded chunk.
+    #[must_use]
+    pub fn get_block_entities(&self) -> Vec<(BlockPos, String)> {
+        let Some(chunk) = self.0.1.upgrade() else {
+            return Vec::new();
+        };
+        attachment::entries(&self.0.0, &chunk)
+            .map(|(pos, key)| (pos.into(), key))
+            .collect()
     }
 
     /// Gets the highest non-air block Y coordinate at the specified X and Z relative to the chunk.
@@ -764,9 +778,9 @@ impl ChunkBufferHandle {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let block_state = pumpkin_data::BlockState::from_id(
-                BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
+                BlockStateId::registered(state_id).unwrap_or(BlockStateId::AIR),
             );
-            proto.set_block_state(world_x, y, world_z, block_state);
+            proto.set_plugin_block_state(world_x, y, world_z, block_state);
         }
     }
 
@@ -794,7 +808,7 @@ impl ChunkBufferHandle {
         let start_x = chunk_pos::start_block_x(self.0.x);
         let start_z = chunk_pos::start_block_z(self.0.z);
         let block_state = pumpkin_data::BlockState::from_id(
-            BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
+            BlockStateId::registered(state_id).unwrap_or(BlockStateId::AIR),
         );
         let mut proto = self
             .0
@@ -803,7 +817,7 @@ impl ChunkBufferHandle {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         for x in 0..16 {
             for z in 0..16 {
-                proto.set_block_state(start_x + x, y, start_z + z, block_state);
+                proto.set_plugin_block_state(start_x + x, y, start_z + z, block_state);
             }
         }
     }
@@ -814,7 +828,7 @@ impl ChunkBufferHandle {
             let world_x = chunk_pos::start_block_x(self.0.x) + i32::from(x);
             let world_z = chunk_pos::start_block_z(self.0.z) + i32::from(z);
             let block_state = pumpkin_data::BlockState::from_id(
-                BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
+                BlockStateId::registered(state_id).unwrap_or(BlockStateId::AIR),
             );
             let mut proto = self
                 .0
@@ -822,7 +836,7 @@ impl ChunkBufferHandle {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             for y in min_y..=max_y {
-                proto.set_block_state(world_x, y, world_z, block_state);
+                proto.set_plugin_block_state(world_x, y, world_z, block_state);
             }
         }
     }
@@ -842,7 +856,7 @@ impl ChunkBufferHandle {
         let start_x = chunk_pos::start_block_x(self.0.x);
         let start_z = chunk_pos::start_block_z(self.0.z);
         let block_state = pumpkin_data::BlockState::from_id(
-            BlockStateId::new(state_id).unwrap_or(BlockStateId::AIR),
+            BlockStateId::registered(state_id).unwrap_or(BlockStateId::AIR),
         );
         let mut proto = self
             .0
@@ -854,7 +868,7 @@ impl ChunkBufferHandle {
         for x in min_x..=max_x {
             for y in min_y..=max_y {
                 for z in min_z..=max_z {
-                    proto.set_block_state(
+                    proto.set_plugin_block_state(
                         start_x + i32::from(x),
                         y,
                         start_z + i32::from(z),

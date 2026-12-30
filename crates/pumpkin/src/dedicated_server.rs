@@ -35,9 +35,15 @@ pub async fn run(options: DedicatedServerOptions) {
         exit(0);
     }
 
-    let vanilla_data = VanillaData::load();
-
     pumpkin_core::init_logger(&config.advanced);
+    if let Err(err) = pumpkin_core::twinstar::prepare(
+        &config,
+        options.convert_world.is_some() || options.force_upgrade,
+    ) {
+        tracing::error!("TWINSTAR_BLOCKED preflight: {err}");
+        exit(1);
+    }
+    let vanilla_data = VanillaData::load();
 
     if let Some(target_arg) = options.convert_world {
         let anvil_default = match &config.advanced.world.chunk {
@@ -198,6 +204,11 @@ pub async fn run(options: DedicatedServerOptions) {
         exit(1);
     });
     let plugin_wait_time = pumpkin_server.init_plugins().await;
+    if let Err(err) = pumpkin_core::twinstar::activate(&pumpkin_server.server).await {
+        tracing::error!("TWINSTAR_BLOCKED activation: {err}");
+        pumpkin_server.unload_plugins().await;
+        exit(1);
+    }
 
     let time_elapsed = time.elapsed().saturating_sub(plugin_wait_time);
 

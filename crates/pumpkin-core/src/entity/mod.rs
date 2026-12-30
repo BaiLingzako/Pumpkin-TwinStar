@@ -1202,6 +1202,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 send(meta_data);
             }
         }
+        if usize::from(entity.entity_type.id) >= EntityType::ALL.len() {
+            crate::twinstar::replica::initial(entity, client, send);
+        }
         let holder = entity
             .get_leash_holder()
             .map(|holder| holder.get_entity().entity_id);
@@ -1549,10 +1552,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// The name of an entity without a custom name.
     fn get_type_name(&self) -> TextComponent {
-        let key = format!(
-            "entity.minecraft.{}",
-            self.get_entity().entity_type.resource_name
-        );
+        let entity_type = self.get_entity().entity_type;
+        let key = if usize::from(entity_type.id) < EntityType::ALL.len() {
+            format!("entity.minecraft.{}", entity_type.resource_name)
+        } else {
+            format!("entity.{}", entity_type.resource_name.replace([':', '/'], "."))
+        };
         TextComponent::translate_cross(key.clone(), key, [])
     }
 
@@ -7039,13 +7044,10 @@ impl Entity {
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
                 .first()
-                .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
+                .map(|p| p.get_entity().entity_type.full_key());
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!(
-                        "minecraft:{}",
-                        vehicle_entity.entity_type.resource_name
-                    )),
+                    vehicle_type: Some(vehicle_entity.entity_type.full_key()),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -7054,14 +7056,8 @@ impl Entity {
                 if let Some(player) = p.get_player() {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle_entity.entity_type.resource_name
-                            )),
-                            passenger_type: Some(format!(
-                                "minecraft:{}",
-                                passenger_entity.entity_type.resource_name
-                            )),
+                            vehicle_type: Some(vehicle_entity.entity_type.full_key()),
+                            passenger_type: Some(passenger_entity.entity_type.full_key()),
                         },
                     );
                 }
@@ -7577,10 +7573,7 @@ impl Entity {
 impl Entity {
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let position = self.pos.load();
-        nbt.put_string(
-            "id",
-            format!("minecraft:{}", self.entity_type.resource_name),
-        );
+        nbt.put_string("id", self.entity_type.full_key());
         nbt.put_uuid("UUID", self.entity_uuid);
         let (x, z) = self
             .get_vehicle()

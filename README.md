@@ -1,3 +1,13 @@
+# Pumpkin-TwinStar
+
+这是 [双子星 TwinStar](https://github.com/BaiLingzako/TwinStar) 使用的 Pumpkin 服务端分支，面向 Minecraft Java 版 26.4.1。当前处于开发阶段，请用独立测试世界。
+
+基于 [Pumpkin-MC/Pumpkin 的 cfe644483](https://github.com/Pumpkin-MC/Pumpkin/commit/cfe644483a030140832c6e6812d5942319f71b3d)。自 2026-12-30 起，此分支加入启动注册、连接校验、存档映射以及原生插件所需的世界交互接口。修改清单可在克隆后用 `git diff --stat cfe644483..HEAD` 查看。保留上游 [GPL-3.0 许可](LICENSE) 和各组件随附的许可。
+
+使用 `twinstar` 分支。配套原生插件、Fabric 前置模组和构建说明见 [TwinStar](https://github.com/BaiLingzako/TwinStar)。下方为原项目介绍，构建状态和下载地址指向上游。
+
+---
+
 <div align="center">
 
 # Pumpkin

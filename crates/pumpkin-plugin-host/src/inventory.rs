@@ -56,8 +56,7 @@ async fn unpack(item: Option<ItemStack>) -> Stack {
 }
 
 fn item_id_matches(registry_key: &str, item_id: &str) -> bool {
-    let normalized = item_id.strip_prefix("minecraft:").unwrap_or(item_id);
-    registry_key == normalized || registry_key.strip_prefix("minecraft:") == Some(normalized)
+    registry_key == item_id || (!registry_key.contains(':') && item_id.strip_prefix("minecraft:") == Some(registry_key))
 }
 
 impl Inventory {
@@ -280,11 +279,9 @@ impl Inventory {
     #[must_use]
     pub fn count_item(&self, item_id: &str) -> u32 {
         let mut total = 0u32;
-        let is_matching =
-            |key: &str| key == item_id || key.strip_prefix("minecraft:") == Some(item_id);
         for slot in 0..self.size() {
             let s = self.get_slot(slot);
-            if !s.is_empty() && is_matching(s.item.registry_key) {
+            if !s.is_empty() && item_id_matches(s.item.registry_key, item_id) {
                 total += u32::from(s.item_count);
             }
         }

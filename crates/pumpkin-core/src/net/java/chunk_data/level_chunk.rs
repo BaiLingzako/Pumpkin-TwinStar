@@ -141,6 +141,10 @@ impl CChunkData<'_> {
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
             write.write_var_int(&VarInt(block_entities.len() as i32))?;
             for (pos, nbt) in block_entities.iter() {
+                if let Some((number, tag)) = crate::twinstar::attachment::initial(nbt) {
+                    write_entry(&mut write, version, pos, number, &tag)?;
+                    continue;
+                }
                 let id = nbt.get_string("id").map_or(0, |id_str| {
                     let name = id_str.split(':').next_back().unwrap_or(id_str);
                     pumpkin_data::block_properties::BLOCK_ENTITY_TYPES

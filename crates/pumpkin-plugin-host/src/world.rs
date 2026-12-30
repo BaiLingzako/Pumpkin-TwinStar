@@ -40,7 +40,6 @@ use std::{
 
 pub const API_SINCE: &str = "0.1.0";
 pub const API_REEXPORTS: &[&str] = &[
-    "block-entity.block-entity",
     "block-entity.command-block-entity",
     "attributes.modifier-operation",
 ];
@@ -79,6 +78,10 @@ pub type GameRule = pumpkin_data::game_rules::GameRule;
 pub type GameRuleValue = pumpkin_data::game_rules::GameRuleValue<i64, bool>;
 #[api(import = "block-entity", mapped)]
 pub type BlockEntityType = crate::block_entity::BlockEntityType;
+#[api(import = "block-entity")]
+pub type BlockEntity = Arc<dyn pumpkin_core::block::entities::BlockEntity>;
+#[api(import = "block-entity")]
+pub type ContainerBlockEntity = crate::block_entity::ContainerBlockEntity;
 
 /// Alphabetical index into `pumpkin_data::biome::Biome::ALL`, matching the generated WIT enum.
 #[derive(Clone, Copy)]
@@ -351,6 +354,24 @@ impl EntityHandle {
 
     pub fn get_type(&self) -> HostResult<EntityType, String> {
         EntityTypeIndex::try_from(self.0.get_entity().entity_type.resource_name)
+    }
+
+    #[must_use]
+    pub fn get_type_key(&self) -> String {
+        self.0.get_entity().entity_type.full_key()
+    }
+
+    #[must_use]
+    pub fn get_tracking_data(&self) -> Option<Vec<u8>> {
+        pumpkin_core::twinstar::replica::get(self.0.get_entity())
+    }
+
+    pub fn set_tracking_data(&self, data: &[u8]) -> bool {
+        pumpkin_core::twinstar::replica::set(self.0.get_entity(), data)
+    }
+
+    pub fn send_tracking_payload(&self, channel: &str, data: &[u8]) -> bool {
+        pumpkin_core::twinstar::replica::broadcast(self.0.get_entity(), channel, data)
     }
 
     #[must_use]
@@ -1204,10 +1225,63 @@ impl WorldHandle {
         state: u16,
         update_flags: BlockFlags,
     ) -> HostResult<()> {
-        let state_id = BlockStateId::new(state).ok_or("Invalid BlockStateId")?;
+        let state_id = BlockStateId::registered(state).ok_or("Invalid BlockStateId")?;
         self.0
             .set_block_state(&pos.into(), state_id, update_flags.into());
         Ok(())
+    }
+
+    /// Queue a tick for a loaded block of this plugin. Delay 1..255. Duplicates keep the original time.
+    #[must_use]
+    pub fn schedule_block_tick(
+        &self,
+        ctx: &HostContext<'_>,
+        pos: BlockPos,
+        expected: u16,
+        delay_ticks: u8,
+    ) -> bool {
+        ctx.name.is_some_and(|name| {
+            pumpkin_core::twinstar::ticks::schedule(&self.0, name, pos.into(), expected, delay_ticks)
+        })
+    }
+
+    /// Drain up to 1024 notices for this world and plugin, with live states. Random sampling starts
+    /// on the first random call. Samples may be dropped. Only undelivered scheduled ticks persist.
+    #[must_use]
+    pub fn take_block_ticks(
+        &self,
+        ctx: &HostContext<'_>,
+        random: bool,
+        maximum: u32,
+    ) -> Vec<(BlockPos, u16)> {
+        let Some(name) = ctx.name else {
+            return Vec::new();
+        };
+        pumpkin_core::twinstar::ticks::take(&self.0, name, random, maximum, |pos, state| {
+            (pos.into(), state)
+        })
+    }
+
+    /// Writes a different state only if the current state still equals expected.
+    #[api(blocking)]
+    #[must_use]
+    pub fn set_block_state_if(
+        &self,
+        pos: BlockPos,
+        expected: u16,
+        state: u16,
+        update_flags: BlockFlags,
+    ) -> bool {
+        let Some(next) = BlockStateId::registered(state) else {
+            return false;
+        };
+        expected != state
+            && self
+                .0
+                .set_block_state_if(&pos.into(), next, update_flags.into(), |current| {
+                    current.as_u16() == expected
+                })
+                .is_some()
     }
 
     /// Breaks the block at the specified position, playing break particles/sounds and optionally dropping its loot.
@@ -1307,7 +1381,9 @@ impl WorldHandle {
         reason = "the WIT signature takes ownership"
     )]
     pub fn set_block(&self, pos: BlockPos, block: Block, update_flags: BlockFlags) {
-        let block_id = BlockId::new_or_air(block.id);
+        let Some(block_id) = BlockId::registered(block.id) else {
+            return;
+        };
         let state_id = pumpkin_data::Block::from_id(block_id).default_state.id;
         self.0
             .set_block_state(&pos.into(), state_id, update_flags.into());
@@ -1321,7 +1397,7 @@ impl WorldHandle {
         block_id: u16,
         update_flags: BlockFlags,
     ) -> HostResult<()> {
-        let id = BlockId::new(block_id).ok_or("Invalid BlockId")?;
+        let id = BlockId::registered(block_id).ok_or("Invalid BlockId")?;
         let state_id = pumpkin_data::Block::from_id(id).default_state.id;
         self.0
             .set_block_state(&pos.into(), state_id, update_flags.into());
@@ -1828,6 +1904,57 @@ impl WorldHandle {
             .and_then(BlockEntityType::from_entity)
     }
 
+    #[must_use]
+    pub fn get_block_entity_ref(&self, pos: BlockPos) -> Option<BlockEntity> {
+        self.0.get_block_entity(&pos.into())
+    }
+
+    #[must_use]
+    pub fn get_block_container(&self, pos: BlockPos) -> Option<ContainerBlockEntity> {
+        let provider = self.0.get_block_entity(&pos.into())?;
+        let inventory = provider.clone().get_inventory()?;
+        Some(crate::block_entity::Container { provider, inventory })
+    }
+
+    /// Opens an attached inventory using a matching vanilla grid. Returns the screen ID on success.
+    #[api(blocking)]
+    #[must_use]
+    pub fn open_block_container(
+        &self,
+        pos: BlockPos,
+        viewer: Entity,
+        title: TextComponent,
+        columns: u8,
+    ) -> Option<u8> {
+        pumpkin_core::twinstar::inventory::open(
+            &self.0, pos.into(), viewer.get_player()?, title, columns,
+        )
+    }
+
+    /// Open a menu in the caller's namespace. Its slot count must match the attached inventory.
+    #[api(blocking)]
+    #[must_use]
+    pub fn open_block_menu(
+        &self,
+        ctx: &HostContext<'_>,
+        pos: BlockPos,
+        viewer: Entity,
+        title: TextComponent,
+        key: &str,
+    ) -> Option<u8> {
+        pumpkin_core::twinstar::inventory::open_registered(
+            &self.0, pos.into(), viewer.get_player()?, title, ctx.name?, key,
+        )
+    }
+
+    /// Return the bound menu key, position and screen ID in this world, if still valid.
+    #[must_use]
+    pub fn get_open_block_menu(&self, viewer: Entity) -> Option<(String, BlockPos, u8)> {
+        let (key, pos, id) =
+            pumpkin_core::twinstar::inventory::current(&self.0, viewer.get_player()?)?;
+        Some((key.to_owned(), pos.into(), id))
+    }
+
     /// Returns the raw NBT bytes of the block entity at the given position, if any.
     #[must_use]
     pub fn get_block_entity_nbt(&self, pos: BlockPos) -> Option<Vec<u8>> {
@@ -1896,6 +2023,9 @@ impl WorldHandle {
         nbt.put_int("y", pos.y);
         nbt.put_int("z", pos.z);
 
+        if let Some(result) = pumpkin_core::twinstar::attachment::apply(&self.0, internal_pos, &mut nbt) {
+            return Ok(result);
+        }
         let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
@@ -2261,6 +2391,33 @@ impl WorldHandle {
         );
         self.0.broadcast_packet_all(&packet);
         Ok(())
+    }
+
+    #[api(blocking)]
+    #[must_use]
+    pub fn spawn_entity_by_key(
+        &self,
+        key: &str,
+        pos: Position,
+        id: Option<Uuid>,
+        yaw: f32,
+        pitch: f32,
+    ) -> Option<Entity> {
+        let kind = InternalEntityType::from_name(key)?;
+        if !kind.summonable
+            || !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite()
+            || !yaw.is_finite() || !pitch.is_finite()
+        {
+            return None;
+        }
+        let entity = pumpkin_core::entity::r#type::from_type(
+            kind,
+            pos.into(),
+            &self.0,
+            id.map_or_else(uuid::Uuid::new_v4, Into::into),
+        );
+        size_cube_mob(&entity, &self.0);
+        spawn_entity_with_rotation(&self.0, entity, yaw, pitch)
     }
 
     /// Spawns an entity of the specified type at the given position and rotation using an explicit UUID.

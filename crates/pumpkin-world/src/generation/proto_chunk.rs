@@ -308,7 +308,7 @@ impl WorldgenPhaseSnapshot {
     ) {
         let local_y = y - i32::from(chunk.bottom_y());
         self.save_section(chunk, (local_y >> 4) as usize);
-        chunk.set_block_state(x, y, z, state);
+        chunk.set_plugin_block_state(x, y, z, state);
     }
 
     /// A delegated vanilla phase can edit any section and consumes the generation caches.
@@ -851,6 +851,26 @@ impl ProtoChunk {
         self.generation_bottom_y
     }
 
+    pub fn set_plugin_block_state(&mut self, x: i32, y: i32, z: i32, state: &BlockState) {
+        if state.id.as_u16() < BlockStateId::COUNT || !state.has_block_entity() {
+            self.set_block_state(x, y, z, state);
+            return;
+        }
+        let pos = BlockPos::new(x, y, z);
+        let previous = self.get_block_state(&pos.0);
+        self.set_block_state(x, y, z, state);
+        if previous.to_block_id() != state.id.to_block_id() && self.get_block_state(&pos.0) == state.id
+        {
+            let mut tag = NbtCompound::new();
+            tag.put_string("id", state.id.to_block().name.to_owned());
+            tag.put_int("x", x);
+            tag.put_int("y", y);
+            tag.put_int("z", z);
+            tag.put_long("revision", uuid::Uuid::new_v4().as_u64_pair().1 as i64);
+            self.add_block_entity(tag);
+        }
+    }
+
     pub fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.pending_block_entities.push(nbt);
     }
@@ -928,10 +948,16 @@ impl ProtoChunk {
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
         // Wasm rollback relies on stable indices until decoration has finished.
         let mut pending = std::mem::take(&mut self.pending_block_entities);
+        let mut placed = FxHashSet::default();
         pending.retain(|nbt| {
-            if nbt.get_string("id") != Some("minecraft:potent_sulfur") {
-                return true;
-            }
+            let expected = match nbt.get_string("id") {
+                Some("minecraft:potent_sulfur") => BlockId::POTENT_SULFUR,
+                Some(name) => match pumpkin_data::extra_blocks::entity_key(name) {
+                    Some(block) => block.id,
+                    None => return true,
+                },
+                None => return true,
+            };
             let (Some(x), Some(y), Some(z)) =
                 (nbt.get_int("x"), nbt.get_int("y"), nbt.get_int("z"))
             else {
@@ -939,7 +965,8 @@ impl ProtoChunk {
             };
             let pos = BlockPos::new(x, y, z);
             self.contains_feature_position(pos)
-                && self.get_block_state(&pos.0).to_block_id() == BlockId::POTENT_SULFUR
+                && self.get_block_state(&pos.0).to_block_id() == expected
+                && (expected.as_u16() < BlockId::COUNT || placed.insert((x, y, z)))
         });
         pending
     }

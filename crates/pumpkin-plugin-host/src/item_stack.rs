@@ -73,8 +73,7 @@ pub struct ItemStack(pub SharedStack);
 #[must_use]
 pub fn is_item_in_tag(item_name: &str, tag: &str) -> bool {
     use pumpkin_data::tag::Taggable;
-    let key = item_name.strip_prefix("minecraft:").unwrap_or(item_name);
-    let Some(item) = pumpkin_data::item::Item::from_registry_key(key) else {
+    let Some(item) = pumpkin_data::item::Item::from_registry_key(item_name) else {
         return false;
     };
     item.is_tagged_with(tag).unwrap_or(false)
@@ -94,8 +93,7 @@ pub fn get_items_in_tag(tag: &str) -> Vec<String> {
 #[api]
 #[must_use]
 pub fn get_item_tags(item_name: &str) -> Vec<String> {
-    let key = item_name.strip_prefix("minecraft:").unwrap_or(item_name);
-    let Some(item) = pumpkin_data::item::Item::from_registry_key(key) else {
+    let Some(item) = pumpkin_data::item::Item::from_registry_key(item_name) else {
         return Vec::new();
     };
     tags(item.id)
@@ -122,12 +120,8 @@ impl ItemStack {
     #[api(constructor)]
     #[must_use]
     pub fn new(registry_key: &str, count: u8) -> Self {
-        let item = pumpkin_data::item::Item::from_registry_key(
-            registry_key
-                .strip_prefix("minecraft:")
-                .unwrap_or(registry_key),
-        )
-        .unwrap_or(&pumpkin_data::item::Item::AIR);
+        let item = pumpkin_data::item::Item::from_registry_key(registry_key)
+            .unwrap_or(&pumpkin_data::item::Item::AIR);
         let stack = pumpkin_data::item_stack::ItemStack::new(count, item);
         Self(Arc::new(Mutex::new(stack)))
     }

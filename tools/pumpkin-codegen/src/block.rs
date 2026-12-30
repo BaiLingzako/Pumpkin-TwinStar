@@ -1846,7 +1846,7 @@ pub fn build() -> TokenStream {
 
         #[inline(always)]
         #[must_use]
-        pub const fn is_liquid(id: BlockStateId) -> bool {
+        pub fn is_liquid(id: BlockStateId) -> bool {
             BlockState::from_id(id).is_liquid()
         }
 
@@ -1877,15 +1877,16 @@ pub fn build() -> TokenStream {
             /// If you need access to the block use `BlockState::from_id_with_block` instead.
             #[inline]
             #[must_use]
-            pub const fn from_id(id: BlockStateId) -> &'static Self {
-                // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
-                unsafe { lookup(&mappings::BLOCK_STATES, id.as_u16()) }
+            pub fn from_id(id: BlockStateId) -> &'static Self {
+                mappings::BLOCK_STATES
+                    .get(id.as_u16() as usize)
+                    .unwrap_or_else(|| crate::extra_blocks::state(id))
             }
 
             #[doc = r" Get a block state from a state id and the corresponding block."]
             #[inline]
             #[must_use]
-            pub const fn from_id_with_block(id: BlockStateId) -> (&'static Block, &'static Self) {
+            pub fn from_id_with_block(id: BlockStateId) -> (&'static Block, &'static Self) {
                 let block = Block::from_state_id(id);
                 let state = Self::from_id(id);
                 (block, state)
@@ -1893,6 +1894,11 @@ pub fn build() -> TokenStream {
 
             #[must_use]
             pub const fn to_be_network_id(id: BlockStateId) -> u32 {
+                let id = if id.as_u16() < BlockStateId::COUNT {
+                    id
+                } else {
+                    BlockStateId::AIR
+                };
                 // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
                 unsafe { *lookup(Self::STATE_ID_TO_BEDROCK, id.as_u16()) }
             }
@@ -1902,6 +1908,7 @@ pub fn build() -> TokenStream {
             pub const AIR: Self = Block::AIR.default_state.id;
 
             pub(crate) const STATE_COUNT: u16 = mappings::BLOCK_STATES.len() as u16;
+            pub(crate) const BASE: &'static [BlockState] = &mappings::BLOCK_STATES;
         }
 
         // unchecked lookup
@@ -1935,6 +1942,7 @@ pub fn build() -> TokenStream {
             ];
 
             // flat states
+
             pub(super) static BLOCK_STATES: [BlockState; #max_state_id] = [
                 #(#flat_states),*
             ];
@@ -1994,6 +2002,9 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub fn from_registry_key(name: &str) -> Option<&'static Self> {
+                if name.contains(':') {
+                    return crate::extra_blocks::by_key(name);
+                }
                 mappings::BLOCK_FROM_NAME_MAP.get(name).map(|id| Self::from_id(*id))
             }
 
@@ -2001,13 +2012,20 @@ pub fn build() -> TokenStream {
             #[must_use]
             pub fn from_name(name: &str) -> Option<&'static Self> {
                 let key = name.strip_prefix("minecraft:").unwrap_or(name);
+                if key.contains(':') {
+                    return crate::extra_blocks::by_key(name);
+                }
                 mappings::BLOCK_FROM_NAME_MAP.get(key).map(|id| Self::from_id(*id))
             }
 
             /// Get a [`Block`] from a [`BlockId`]
             #[inline]
             #[must_use]
-            pub const fn from_id(id: BlockId) -> &'static Self {
+            pub fn from_id(id: BlockId) -> &'static Self {
+                if id.as_u16() >= BlockId::COUNT {
+                    return crate::extra_blocks::block(id.as_u16() - BlockId::COUNT)
+                        .expect("unregistered block ID");
+                }
                 // SAFETY: BlockId < BLOCK_COUNT, see layout asserts.
                 unsafe { lookup(&mappings::BLOCKS, id.as_u16()) }
             }
@@ -2015,17 +2033,21 @@ pub fn build() -> TokenStream {
             /// Get a [`Block`] from a state id
             #[inline]
             #[must_use]
-            pub const fn from_state_id(id: BlockStateId) -> &'static Self {
-                Self::from_id(BlockId::from_state_id(id))
+            pub fn from_state_id(id: BlockStateId) -> &'static Self {
+                if let Some(owner) = mappings::BLOCK_ID_FROM_STATE_ID.get(usize::from(id.as_u16())) {
+                    &mappings::BLOCKS[usize::from(owner.as_u16())]
+                } else {
+                    crate::extra_blocks::by_state(id)
+                }
             }
 
             #[doc = r" Try to parse a block from an item id."]
             #[must_use]
-            pub const fn from_item_id(id: u16) -> Option<&'static Self> {
+            pub fn from_item_id(id: u16) -> Option<&'static Self> {
                 #[allow(unreachable_patterns)]
                 match id {
                     #(#block_from_item_id_arms)*
-                    _ => None
+                    _ => crate::extra_blocks::by_item(id)
                 }
             }
 
@@ -2053,13 +2075,7 @@ pub fn build() -> TokenStream {
 
             pub(crate) const BLOCK_COUNT: u16 = mappings::BLOCKS.len() as u16;
 
-            /// Get a [`BlockId`] from a [`BlockStateId`]
-            #[inline]
-            #[must_use]
-            pub const fn from_state_id(id: BlockStateId) -> BlockId {
-                // SAFETY: BlockStateId < STATE_COUNT, see layout asserts.
-                unsafe { *lookup(&mappings::BLOCK_ID_FROM_STATE_ID, id.as_u16()) }
-            }
+            pub(crate) const GENERATED_OWNERS: &'static [BlockId] = &mappings::BLOCK_ID_FROM_STATE_ID;
         }
 
         #(#properties)*

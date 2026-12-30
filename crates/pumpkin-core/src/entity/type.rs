@@ -366,6 +366,9 @@ pub fn from_type(
         {
             Arc::new(BoatEntity::new(entity))
         }
+        id if pumpkin_data::extra_entities::is_mob(id) => {
+            Arc::new(crate::twinstar::replica::RegisteredMob(mob::MobEntity::new(entity)))
+        }
         // Fallback Entity
         _ => {
             if entity_type.attributes.is_empty() {

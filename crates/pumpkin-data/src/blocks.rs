@@ -164,21 +164,26 @@ impl Taggable for Block {
 
 impl ToResourceLocation for &'static Block {
     fn to_resource_location(&self) -> ResourceLocation {
-        format!("minecraft:{}", self.name)
+        self.full_key()
     }
 }
 
 impl FromResourceLocation for &'static Block {
     fn from_resource_location(resource_location: &ResourceLocation) -> Option<Self> {
-        Block::from_registry_key(
-            resource_location
-                .strip_prefix("minecraft:")
-                .unwrap_or(resource_location),
-        )
+        Block::from_name(resource_location)
     }
 }
 
 impl Block {
+    #[must_use]
+    pub fn full_key(&self) -> String {
+        if self.id.as_u16() < BlockId::COUNT {
+            format!("minecraft:{}", self.name)
+        } else {
+            self.name.to_owned()
+        }
+    }
+
     #[must_use]
     pub const fn has_block_entity(&self) -> bool {
         self.block_entity_type != u16::MAX
@@ -224,7 +229,7 @@ impl Block {
     }
 
     #[must_use]
-    pub const fn is_waterlogged(&self, id: BlockStateId) -> bool {
+    pub fn is_waterlogged(&self, id: BlockStateId) -> bool {
         id.is_waterlogged()
     }
 
@@ -314,6 +319,27 @@ impl Block {
             })
     }
 
+    /// Named state values for codecs, commands and data-driven predicates.
+    pub fn property_pairs(
+        &self,
+        id: BlockStateId,
+    ) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let named = crate::extra_blocks::properties(id);
+        named
+            .is_none()
+            .then(|| self.property_values(id))
+            .into_iter()
+            .flatten()
+            .map(|p| (p.key_str(), p.value_str()))
+            .chain(named.into_iter().flatten())
+    }
+
+    #[must_use]
+    pub fn property_value(&self, id: BlockStateId, key: &str) -> Option<&'static str> {
+        self.property_pairs(id)
+            .find_map(|(k, v)| (k == key).then_some(v))
+    }
+
     /// All property values of `id`, no allocation.
     pub fn property_values(&self, id: BlockStateId) -> impl Iterator<Item = Property> {
         let offset = self.state_offset(id).unwrap_or(0);
@@ -359,6 +385,9 @@ impl Block {
     /// Returns whether this block defines a state property with `key`.
     #[must_use]
     pub fn has_property(&self, key: &str) -> bool {
+        if self.id.as_u16() >= BlockId::COUNT {
+            return self.property_value(self.default_state.id, key).is_some();
+        }
         self.property_slots
             .iter()
             .any(|slot| slot.key.to_str() == key)
@@ -457,11 +486,31 @@ impl BlockId {
     // depends on generated impl:
     // pub(crate) const BLOCK_COUNT: u16;
 
-    /// The total count of all registered blocks.
+    /// The count of generated blocks.
     pub const COUNT: u16 = Self::BLOCK_COUNT;
 
-    // SAFETY: There must never be a BlockId where self.0 >= BlockId::BLOCK_COUNT
+    #[inline]
+    #[must_use]
+    pub fn from_state_id(id: BlockStateId) -> Self {
+        Self(crate::extra_blocks::owner_id(id))
+    }
 
+    #[inline]
+    #[must_use]
+    pub fn registered(raw: u16) -> Option<Self> {
+        if raw < Self::COUNT {
+            return Some(Self(raw));
+        }
+        crate::extra_blocks::block(raw - Self::COUNT).map(|entry| entry.id)
+    }
+
+    pub(crate) fn extension(offset: usize) -> Self {
+        let raw = usize::from(Self::COUNT) + offset;
+        assert!(raw < usize::from(u16::MAX));
+        Self(raw as u16)
+    }
+
+    /// Compile-time constructor for generated IDs.
     #[inline]
     #[must_use]
     pub const fn new(inner: u16) -> Option<Self> {
@@ -482,7 +531,7 @@ impl BlockId {
 
     #[inline]
     #[must_use]
-    pub const fn to_block(self) -> &'static Block {
+    pub fn to_block(self) -> &'static Block {
         Block::from_id(self)
     }
 

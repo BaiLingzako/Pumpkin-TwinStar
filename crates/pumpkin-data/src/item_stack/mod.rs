@@ -975,7 +975,7 @@ impl ItemStack {
             return None;
         }
         let mut compound = NbtCompound::new();
-        compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
+        compound.put_string("id", self.item.full_key());
         compound.put_int("count", i32::from(self.item_count));
 
         let mut tag = NbtCompound::new();
@@ -999,11 +999,7 @@ impl ItemStack {
         // Get ID, which is a string like "minecraft:diamond_sword"
         let full_id = compound.get_string("id")?;
 
-        // Remove the "minecraft:" prefix if present
-        let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
-
-        // Try to get item by registry key
-        let item = Item::from_registry_key(registry_key)?;
+        let item = Item::from_registry_key(full_id)?;
 
         // Vanilla `ItemStack.CODEC`: `count` defaults to 1 and must be within 1..=99.
         let count = u8::try_from(compound.get_numeric_int("count").unwrap_or(1))
@@ -1037,7 +1033,7 @@ impl ItemStack {
     #[must_use]
     pub fn write_item_stack_template(&self) -> NbtTag {
         let mut compound = NbtCompound::new();
-        compound.put_string("id", format!("minecraft:{}", self.item.registry_key));
+        compound.put_string("id", self.item.full_key());
         if self.item_count != 1 {
             compound.put_int("count", i32::from(self.item_count));
         }
@@ -1066,8 +1062,7 @@ impl ItemStack {
     pub fn read_item_stack_template(tag: &NbtTag) -> Option<Self> {
         match tag {
             NbtTag::String(full_id) => {
-                let registry_key = full_id.strip_prefix("minecraft:").unwrap_or(full_id);
-                let item = Item::from_registry_key(registry_key)?;
+                let item = Item::from_registry_key(full_id)?;
                 if item == &Item::AIR {
                     return None;
                 }
@@ -1089,8 +1084,7 @@ impl From<&RecipeResultStruct> for ItemStack {
     fn from(value: &RecipeResultStruct) -> Self {
         Self::new(
             value.count,
-            Item::from_registry_key(value.id.strip_prefix("minecraft:").unwrap_or(value.id))
-                .unwrap_or(&Item::AIR),
+            Item::from_registry_key(value.id).unwrap_or(&Item::AIR),
         )
     }
 }

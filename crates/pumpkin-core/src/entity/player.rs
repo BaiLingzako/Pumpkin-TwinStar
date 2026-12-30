@@ -8512,16 +8512,20 @@ impl Player {
             &self.inventory,
             self,
         ) {
-            let (sync_id, window_type) = {
+            let (sync_id, window_type, menu_id) = {
                 let screen_handler_temp = screen_handler
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let Some(window_type) = screen_handler_temp.window_type() else {
+                let Some(menu_id) = screen_handler_temp.java_menu_id() else {
                     drop(screen_handler_temp);
                     self.close_unopened_screen(&screen_handler);
                     return None;
                 };
-                (screen_handler_temp.sync_id(), window_type)
+                (
+                    screen_handler_temp.sync_id(),
+                    screen_handler_temp.window_type(),
+                    menu_id,
+                )
             };
 
             if let Some(server) = world.server.upgrade()
@@ -8532,7 +8536,7 @@ impl Player {
                         world.clone(),
                         player_arc,
                         block_pos,
-                        Some(window_type),
+                        window_type,
                     );
                 event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
@@ -8541,11 +8545,10 @@ impl Player {
                 }
             }
 
-            let java_packet =
-                COpenScreen::new(sync_id.into(), (window_type as i32).into(), &display_name);
+            let java_packet = COpenScreen::new(sync_id.into(), menu_id.into(), &display_name);
 
             let block = block_pos.map(|pos| world.get_block(&pos));
-            let bedrock_window_type = bedrock_container_type(Some(window_type), block);
+            let bedrock_window_type = bedrock_container_type(window_type, block);
 
             let bedrock_packet = CContainerOpen {
                 container_id: sync_id,
@@ -8738,6 +8741,11 @@ impl Player {
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
         self.update_last_action_time();
 
+        let original = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
         let (
             sync_id,
             can_use,
@@ -8746,13 +8754,9 @@ impl Player {
             clicked_item,
             cursor_item,
             window_type,
+            attached,
         ) = {
-            let screen_handler_arc = self
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let screen_handler = screen_handler_arc
+            let screen_handler = original
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -8782,6 +8786,7 @@ impl Player {
                 clicked_item,
                 cursor_item,
                 window_type,
+                screen_handler.as_any().is::<crate::twinstar::inventory::Menu>(),
             )
         };
 
@@ -8830,6 +8835,9 @@ impl Player {
         };
 
         if i32::from(sync_id) != packet.sync_id.0 {
+            if attached {
+                return;
+            }
             send_cancellable_blocking! {{
                 server;
                 InventoryClickEvent::new(
@@ -8877,16 +8885,20 @@ impl Player {
             return;
         }
 
-        let cancel_screen = || {
-            let screen_handler_arc = self
+        let unchanged = || {
+            let active = self
                 .current_screen_handler
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            screen_handler_arc
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .cancel();
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::ptr_eq(&original, &active)
+        };
+        let cancel_screen = || {
+            if unchanged() {
+                original
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .cancel();
+            }
         };
 
         send_cancellable_blocking! {{
@@ -8921,6 +8933,7 @@ impl Player {
         }
 
         if slot == 0
+            && !attached
             && let Some(ref stack) = clicked_item
             && !stack.is_empty()
         {
@@ -9029,12 +9042,10 @@ impl Player {
             }
         }
 
-        let screen_handler_arc = self
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        let mut screen_handler = screen_handler_arc
+        if !unchanged() {
+            return;
+        }
+        let mut screen_handler = original
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -9063,6 +9074,17 @@ impl Player {
             screen_handler.update_to_client();
         } else {
             screen_handler.send_content_updates();
+        }
+        if attached
+            && let Some(menu) = screen_handler
+                .as_any_mut()
+                .downcast_mut::<crate::twinstar::inventory::Menu>()
+        {
+            let drops = menu.take_drops();
+            drop(screen_handler);
+            for item in drops {
+                self.throw_item(item);
+            }
         }
     }
 

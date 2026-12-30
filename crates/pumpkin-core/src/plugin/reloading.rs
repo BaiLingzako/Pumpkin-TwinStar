@@ -59,6 +59,7 @@ impl PluginManager {
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> Result<(), ManagerError> {
+        self.require_mutable()?;
         if !server.advanced_config.plugins.enabled {
             return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                 "Plugin system is disabled in configuration".to_string(),
@@ -109,6 +110,7 @@ impl PluginManager {
 
     /// Start watching the plugins directory for changes
     pub async fn start_watcher(self: &Arc<Self>, server: &Arc<Server>) -> Result<(), ManagerError> {
+        self.require_mutable()?;
         // Held until the task is stored, so two starts cannot both spawn a watcher
         let mut task_slot = self.hot_reload_task.write().await;
         if task_slot.is_some() {

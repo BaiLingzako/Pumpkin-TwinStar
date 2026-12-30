@@ -726,18 +726,18 @@ pub fn build() -> TokenStream {
 
             pub const ALL: &'static [&'static Self] = &[#all_variants];
 
-            pub const fn from_raw(id: u16) -> Option<&'static Self> {
+            pub fn from_raw(id: u16) -> Option<&'static Self> {
                 match id {
                     #type_from_raw_id_arms
-                    _ => None
+                    _ => crate::extra_entities::by_id(id)
                 }
             }
 
-            pub fn from_name(name: &str) -> Option<&'static Self> {
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
+            pub fn from_name(key: &str) -> Option<&'static Self> {
+                let name = key.strip_prefix("minecraft:").unwrap_or(key);
                 match name {
                     #type_from_name
-                    _ => None
+                    _ => crate::extra_entities::by_name(key)
                 }
             }
 

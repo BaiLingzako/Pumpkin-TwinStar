@@ -22,7 +22,6 @@ use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::bedrock::client::set_actor_data::{
     CSetActorData, PropertySyncData, SyncedActorDataList,
 };
-use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::{var_uint::VarUInt, var_ulong::VarULong};
@@ -1067,30 +1066,20 @@ impl TrackedEntity {
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
                     // Acquire the viewer before equipment or effects on both platforms.
-                    let Some(_viewer) = lock_if_current() else {
+                    let viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+                    if !self.viewer_is_current(viewer, &viewers) {
                         return;
-                    };
-                    if let Ok(gear) = living.entity_equipment.try_lock() {
-                        let equipment: Vec<_> = gear
-                            .equipment
-                            .iter()
-                            .filter(|(_, stack)| !stack.is_empty())
-                            .map(|(slot, stack)| {
-                                (
-                                    slot.discriminant(),
-                                    ItemStackSerializer::from(stack.clone()),
-                                )
-                            })
-                            .collect();
-                        if !equipment.is_empty()
-                            && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
-                                self.entity_id.into(),
-                                equipment,
-                            ))
-                        {
-                            self.enqueue_java_pairing(client, viewer, data, None);
-                        }
                     }
+                    let equipment = living.try_pairing_equipment(self.entity.get_player());
+                    if !equipment.is_empty()
+                        && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
+                            self.entity_id.into(),
+                            equipment,
+                        ))
+                    {
+                        self.enqueue_java_pairing(client, viewer, data, None);
+                    }
+                    let _viewer = std::sync::RwLockWriteGuard::downgrade(viewers);
                     if let Ok(effects) = living.active_effects.try_lock() {
                         for effect in effects.values() {
                             let (packet, _) = crate::entity::effect::effect_update_packets(
@@ -1707,12 +1696,19 @@ impl TrackedEntity {
 
     fn lock_current_viewer(&self, viewer: &Arc<TrackingViewer>) -> Option<impl Sized + '_> {
         let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
-        (!self.retired.load(Relaxed)
+        self.viewer_is_current(viewer, &seen_by).then_some(seen_by)
+    }
+
+    fn viewer_is_current(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        seen_by: &FxHashMap<Uuid, Arc<TrackingViewer>>,
+    ) -> bool {
+        !self.retired.load(Relaxed)
             && !self.entity.get_entity().is_removed()
             && seen_by
                 .get(&viewer.player.gameprofile.id)
-                .is_some_and(|current| Arc::ptr_eq(current, viewer)))
-        .then_some(seen_by)
+                .is_some_and(|current| Arc::ptr_eq(current, viewer))
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {

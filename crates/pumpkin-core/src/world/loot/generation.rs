@@ -855,12 +855,11 @@ impl<R: RandomImpl> Generator<'_, '_, R> {
                             .map(|existing| existing.properties.to_vec())
                             .unwrap_or_default();
                         for prop_name in properties.iter() {
-                            if let Some(prop) = actual_block
-                                .property_values(state.id)
-                                .find(|p| p.key_str() == prop_name.as_ref())
+                            if let Some(value) =
+                                actual_block.property_value(state.id, prop_name.as_ref())
                             {
-                                let key = std::borrow::Cow::Owned(prop.key_str().to_string());
-                                let val = std::borrow::Cow::Owned(prop.value_str().to_string());
+                                let key = std::borrow::Cow::Owned(prop_name.to_string());
+                                let val = std::borrow::Cow::Borrowed(value);
                                 if let Some(existing) = copied.iter_mut().find(|(k, _)| *k == key) {
                                     existing.1 = val;
                                 } else {

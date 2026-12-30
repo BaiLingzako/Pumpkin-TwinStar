@@ -261,13 +261,13 @@ fn block_state(state_id: u32) -> &'static pumpkin_data::BlockState {
     pumpkin_data::BlockState::from_id(
         u16::try_from(state_id)
             .ok()
-            .and_then(pumpkin_data::BlockStateId::new)
+            .and_then(pumpkin_data::BlockStateId::registered)
             .unwrap_or(pumpkin_data::BlockStateId::AIR),
     )
 }
 
 fn block_by_name(name: &str) -> Option<&'static pumpkin_data::Block> {
-    pumpkin_data::Block::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+    pumpkin_data::Block::from_name(name)
 }
 
 /// Resolves `name` with `properties` written as `key=value` pairs separated by `,`.
@@ -275,6 +275,13 @@ fn resolve_block_state(name: &str, properties: &str) -> Option<u16> {
     let block = block_by_name(name)?;
     if properties.is_empty() {
         return Some(block.default_state.id.as_u16());
+    }
+    if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+        let fields = properties
+            .split(',')
+            .map(|s| s.split_once('=').unwrap_or_default());
+        return pumpkin_data::extra_blocks::resolve(block, fields, false)
+            .map(pumpkin_data::BlockStateId::as_u16);
     }
     let mut state = block.default_state.id;
     for pair in properties.split(',') {
@@ -288,7 +295,7 @@ fn resolve_block_state(name: &str, properties: &str) -> Option<u16> {
 fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
     let Some(id) = u16::try_from(state_id)
         .ok()
-        .and_then(pumpkin_data::BlockStateId::new)
+        .and_then(pumpkin_data::BlockStateId::registered)
     else {
         return false;
     };
@@ -305,7 +312,7 @@ fn transform_state(
 ) -> i32 {
     u16::try_from(state_id)
         .ok()
-        .and_then(pumpkin_data::BlockStateId::new)
+        .and_then(pumpkin_data::BlockStateId::registered)
         .map_or(-1, |id| i32::from(transform(id).id.as_u16()))
 }
 
@@ -674,7 +681,7 @@ impl HostWorldgenChunkBuffer {
         } else {
             format!("minecraft:{entity_type}")
         };
-        if EntityType::from_name(full_id.strip_prefix("minecraft:").unwrap_or(&full_id)).is_none() {
+        if EntityType::from_name(&full_id).is_none() {
             return Err(format!("unknown entity type: {full_id}"));
         }
         compound.put_string("id", full_id);

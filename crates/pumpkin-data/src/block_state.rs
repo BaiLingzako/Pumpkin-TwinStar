@@ -1,6 +1,6 @@
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
-use crate::block_properties::{COLLISION_SHAPES, SOUND_TYPES};
+use crate::block_properties::SOUND_TYPES;
 use crate::blocks::SuffocationPredicate;
 use crate::sound::Sound;
 use crate::tag::{self, Taggable};
@@ -305,7 +305,7 @@ impl BlockState {
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
         self.collision_shapes
             .iter()
-            .map(|&id| COLLISION_SHAPES[id as usize])
+            .map(|&id| crate::extra_blocks::shape(id))
     }
 
     /// Returns block-local collision shapes with vanilla's coordinate-derived offset applied.
@@ -322,14 +322,14 @@ impl BlockState {
         let offset = Block::from_state_id(self.id).shape_offset_delta(pos);
         self.visual_shapes()
             .iter()
-            .map(move |&id| COLLISION_SHAPES[id as usize].shift(offset))
+            .map(move |&id| crate::extra_blocks::shape(id).shift(offset))
     }
 
     pub fn get_block_outline_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {
         let base_shapes = self
             .outline_shapes
             .iter()
-            .map(|&id| COLLISION_SHAPES[id as usize]);
+            .map(|&id| crate::extra_blocks::shape(id));
 
         let water_shape = self
             .is_waterlogged()
@@ -347,7 +347,7 @@ impl BlockState {
         let base_shapes = self
             .outline_shapes
             .iter()
-            .map(move |&id| COLLISION_SHAPES[id as usize].shift(offset));
+            .map(move |&id| crate::extra_blocks::shape(id).shift(offset));
 
         let water_shape = self
             .is_waterlogged()
@@ -371,11 +371,22 @@ impl BlockStateId {
     // depends on generated impl:
     // pub(crate) const STATE_COUNT: u16;
 
-    /// The total count of all registered block states.
+    /// The count of generated block states.
     pub const COUNT: u16 = Self::STATE_COUNT;
 
-    // SAFETY: There must never be a BlockStateId where self.0 >= BlockStateId::STATE_COUNT
+    #[inline]
+    #[must_use]
+    pub fn registered(raw: u16) -> Option<Self> {
+        (raw < Self::COUNT || raw < crate::extra_blocks::state_count()).then_some(Self(raw))
+    }
 
+    pub(crate) const fn extension(offset: usize) -> Self {
+        let raw = Self::COUNT as usize + offset;
+        assert!(raw < u16::MAX as usize);
+        Self(raw as u16)
+    }
+
+    /// Compile-time constructor for generated IDs.
     #[inline]
     #[must_use]
     pub const fn new(inner: u16) -> Option<Self> {
@@ -386,7 +397,7 @@ impl BlockStateId {
     }
 
     /// # Safety
-    /// `inner < STATE_COUNT`.
+    /// `inner` belongs to the generated or installed state table.
     #[inline]
     #[must_use]
     pub(crate) const unsafe fn new_unchecked(inner: u16) -> Self {
@@ -410,55 +421,55 @@ impl BlockStateId {
 
     #[inline]
     #[must_use]
-    pub const fn to_state(self) -> &'static BlockState {
+    pub fn to_state(self) -> &'static BlockState {
         BlockState::from_id(self)
     }
 
     #[inline]
     #[must_use]
-    pub const fn to_block_id(self) -> BlockId {
+    pub fn to_block_id(self) -> BlockId {
         BlockId::from_state_id(self)
     }
 
     #[inline]
     #[must_use]
-    pub const fn to_block(self) -> &'static Block {
+    pub fn to_block(self) -> &'static Block {
         Block::from_state_id(self)
     }
 
     #[inline]
     #[must_use]
-    pub const fn is_solid_render(self) -> bool {
+    pub fn is_solid_render(self) -> bool {
         self.to_state().is_solid_render()
     }
 
     #[inline]
     #[must_use]
-    pub const fn can_occlude(self) -> bool {
+    pub fn can_occlude(self) -> bool {
         self.to_state().can_occlude()
     }
 
     #[inline]
     #[must_use]
-    pub const fn has_analog_output_signal(self) -> bool {
+    pub fn has_analog_output_signal(self) -> bool {
         self.to_state().has_analog_output_signal()
     }
 
     #[inline]
     #[must_use]
-    pub const fn is_waterlogged(self) -> bool {
+    pub fn is_waterlogged(self) -> bool {
         self.to_state().is_waterlogged()
     }
 
     #[inline]
     #[must_use]
-    pub const fn is_side_solid(self, side: BlockDirection) -> bool {
+    pub fn is_side_solid(self, side: BlockDirection) -> bool {
         self.to_state().is_side_solid(side)
     }
 
     #[inline]
     #[must_use]
-    pub const fn is_center_solid(self, side: BlockDirection) -> bool {
+    pub fn is_center_solid(self, side: BlockDirection) -> bool {
         self.to_state().is_center_solid(side)
     }
 
@@ -497,20 +508,20 @@ impl std::fmt::Display for BlockStateId {
 // state_flags
 const IS_AIR: u16 = 1 << 0;
 const BURNABLE: u16 = 1 << 1;
-const TOOL_REQUIRED: u16 = 1 << 2;
+pub(crate) const TOOL_REQUIRED: u16 = 1 << 2;
 const SIDED_TRANSPARENCY: u16 = 1 << 3;
-const REPLACEABLE: u16 = 1 << 4;
-const IS_LIQUID: u16 = 1 << 5;
-const IS_SOLID: u16 = 1 << 6;
-const IS_FULL_CUBE: u16 = 1 << 7;
-const IS_SOLID_BLOCK: u16 = 1 << 8;
-const HAS_RANDOM_TICKS: u16 = 1 << 9;
-const IS_SOLID_RENDER: u16 = 1 << 10;
-const CAN_OCCLUDE: u16 = 1 << 11;
-const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
+pub(crate) const REPLACEABLE: u16 = 1 << 4;
+pub(crate) const IS_LIQUID: u16 = 1 << 5;
+pub(crate) const IS_SOLID: u16 = 1 << 6;
+pub(crate) const IS_FULL_CUBE: u16 = 1 << 7;
+pub(crate) const IS_SOLID_BLOCK: u16 = 1 << 8;
+pub(crate) const HAS_RANDOM_TICKS: u16 = 1 << 9;
+pub(crate) const IS_SOLID_RENDER: u16 = 1 << 10;
+pub(crate) const CAN_OCCLUDE: u16 = 1 << 11;
+pub(crate) const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
 const USE_SHAPE_FOR_LIGHT_OCCLUSION: u16 = 1 << 13;
 // codegen flag
-const IS_WATERLOGGED: u16 = 1 << 14;
+pub(crate) const IS_WATERLOGGED: u16 = 1 << 14;
 
 // side_flags
 const DOWN_SIDE_SOLID: u8 = 1 << 0;

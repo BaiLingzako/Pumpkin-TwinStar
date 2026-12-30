@@ -314,21 +314,32 @@ impl BlockRegistry {
         if let Some(block_state_comp) = held_stack.get_data_component::<BlockStateImpl>() {
             // Wall variants can have different properties from the item's standing block.
             let block = new_state.to_block();
-            for (key, value) in block_state_comp.properties.iter() {
-                if let Ok(property) = block.parse_property(key, value) {
-                    new_state = block
-                        .with_property(new_state, property)
+            if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+                let pairs = block_state_comp
+                    .properties
+                    .iter()
+                    .map(|(k, v)| (k.as_ref(), v.as_ref()));
+                new_state =
+                    pumpkin_data::extra_blocks::resolve_from(new_state, pairs, false)
                         .unwrap_or(new_state);
+            } else {
+                for (key, value) in block_state_comp.properties.iter() {
+                    if let Ok(property) = block.parse_property(key, value) {
+                        new_state = block
+                            .with_property(new_state, property)
+                            .unwrap_or(new_state);
+                    }
                 }
             }
         }
 
         // A placement callback may have replaced the validated target, even with the same block.
         if world
-            .set_block_state_if(
+            .set_block_with_data_if(
                 &final_block_pos,
                 new_state,
                 BlockFlags::NOTIFY_ALL,
+                crate::twinstar::attachment::picked(placed_block, held_stack).as_ref(),
                 |current| current == expected && current != new_state,
             )
             .is_none()
@@ -342,7 +353,10 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if !held_stack.is_empty() && placed_block.has_block_entity() {
+        if !held_stack.is_empty()
+            && placed_block.has_block_entity()
+            && placed_block.id.as_u16() < pumpkin_data::BlockId::COUNT
+        {
             let data = held_stack.get_data_component::<BlockEntityDataImpl>();
             if let Some(block_entity_data) = data
                 && let Some(existing_be) = world.get_block_entity(&final_block_pos)
@@ -396,7 +410,7 @@ impl BlockRegistry {
         );
 
         player.trigger_advancement(AdvancementTrigger::PlacedBlock {
-            block_id: format!("minecraft:{}", placed_block.name),
+            block_id: placed_block.full_key(),
         });
 
         world.emit_game_event_with_context(

@@ -52,6 +52,11 @@ impl BlockStateCodec {
             return block.default_state.id;
         };
 
+        if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+            let pairs = properties_map.iter().map(|(k, v)| (k.as_str(), v.as_str()));
+            return pumpkin_data::extra_blocks::resolve(block, pairs, false)
+                .unwrap_or(block.default_state.id);
+        }
         let props_iter = properties_map
             .iter()
             .filter_map(|(k, v)| Property::from_str_pair(k, v))
@@ -66,16 +71,14 @@ impl BlockStateCodec {
     pub fn state_to_nbt(state_id: BlockStateId) -> NbtCompound {
         let block = Block::from_state_id(state_id);
         let mut nbt = NbtCompound::new();
-        nbt.put_string("Name", format!("minecraft:{}", block.name));
-        if let Some(properties) = block.properties(state_id) {
-            let properties = properties.to_props();
-            if !properties.is_empty() {
-                let mut properties_nbt = NbtCompound::new();
-                for property in properties {
-                    properties_nbt.put_string(property.key_str(), property.value_str().to_string());
-                }
-                nbt.put_compound("Properties", properties_nbt);
+        nbt.put_string("Name", block.full_key());
+        let mut pairs = block.property_pairs(state_id).peekable();
+        if pairs.peek().is_some() {
+            let mut props = NbtCompound::new();
+            for (key, value) in pairs {
+                props.put_string(key, value.to_owned());
             }
+            nbt.put_compound("Properties", props);
         }
         nbt
     }
@@ -87,6 +90,14 @@ impl BlockStateCodec {
         let Some(properties) = nbt.get_compound("Properties") else {
             return Some(block.default_state.id);
         };
+        if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+            let pairs = properties
+                .child_tags
+                .iter()
+                .map(|(k, v)| Some((k.as_ref(), v.extract_string()?)))
+                .collect::<Option<Vec<_>>>()?;
+            return pumpkin_data::extra_blocks::resolve(block, pairs, true);
+        }
         let properties = properties
             .child_tags
             .iter()

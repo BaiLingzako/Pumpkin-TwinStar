@@ -213,6 +213,12 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
                         BlockStateId::AIR
                     }
                     pumpkin_nbt::tag::NbtTag::Compound(compound) => {
+                        if compound.get_string("Name").is_some_and(|name| {
+                            name.contains(':') && !name.starts_with("minecraft:")
+                        }) {
+                            return crate::block::BlockStateCodec::state_from_nbt(compound)
+                                .unwrap_or(BlockStateId::AIR);
+                        }
                         if let Ok(entry) =
                             crate::generation::structure::template::PaletteEntry::from_nbt_compound(
                                 compound,
@@ -434,7 +440,26 @@ fn read_pump_v4_block_state_table(buf: &mut &[u8]) -> Result<Vec<BlockStateId>, 
                 "Block property count {prop_count} exceeds maximum {PUMP_MAX_BLOCK_PROPERTIES}"
             )));
         }
-        let block = Block::from_name(name).unwrap_or(&Block::AIR);
+        let found = Block::from_name(name);
+        if found.is_none() && name.contains(':') && !name.starts_with("minecraft:") {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unregistered block {name}"
+            )));
+        }
+        let block = found.unwrap_or(&Block::AIR);
+        if block.id.as_u16() >= BlockId::COUNT {
+            let mut pairs = Vec::with_capacity(prop_count);
+            for _ in 0..prop_count {
+                let key = read_pump_str(buf, "block property key")?;
+                let value = read_pump_str(buf, "block property value")?;
+                pairs.push((key, value));
+            }
+            let id = pumpkin_data::extra_blocks::resolve(block, pairs, true).ok_or_else(|| {
+                ChunkParsingError::ErrorDeserializingChunk(format!("Invalid properties for {name}"))
+            })?;
+            table.push(id);
+            continue;
+        }
         let mut state_id = block.default_state.id;
         for _ in 0..prop_count {
             let key = read_pump_str(buf, "block property key")?;
@@ -1025,24 +1050,7 @@ impl ChunkData {
             let palette_tags: Vec<NbtTag> = block_states_nbt
                 .palette
                 .iter()
-                .map(|&id| {
-                    let block = Block::from_state_id(id);
-                    let mut comp = NbtCompound::new();
-                    let name = if block.name.starts_with("minecraft:") {
-                        block.name.to_string()
-                    } else {
-                        format!("minecraft:{}", block.name)
-                    };
-                    comp.put_string("Name", name);
-                    if !block.property_slots.is_empty() {
-                        let mut props_comp = NbtCompound::new();
-                        for p in block.property_values(id) {
-                            props_comp.put_string(p.key_str(), p.value_str().to_string());
-                        }
-                        comp.put_compound("Properties", props_comp);
-                    }
-                    NbtTag::Compound(comp)
-                })
+                .map(|&id| NbtTag::Compound(crate::block::BlockStateCodec::state_to_nbt(id)))
                 .collect();
             bs_comp.put_list("palette", palette_tags);
             section_comp.put_compound("block_states", bs_comp);
@@ -1302,6 +1310,14 @@ impl ChunkData {
         for state_id in block_state_table {
             let block = Block::from_state_id(state_id);
             write_pump_resource_location(&mut out, block.name);
+            if let Some(pairs) = pumpkin_data::extra_blocks::properties(state_id) {
+                out.put_u8(pairs.len() as u8);
+                for (name, value) in pairs {
+                    write_pump_str(&mut out, name);
+                    write_pump_str(&mut out, value);
+                }
+                continue;
+            }
             out.put_u8(block.property_slots.len() as u8);
             for prop in block.property_values(state_id) {
                 write_pump_str(&mut out, prop.key_str());

@@ -2790,12 +2790,9 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         let mut nbt = self.nbt.clone();
         let type_id = if let Some(id) = nbt.get_string("id") {
-            let bare = id.strip_prefix("minecraft:").unwrap_or(id);
-            pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                .iter()
-                .position(|&name| name == bare)
-                .ok_or_else(|| WritingError::Message(format!("Unknown block entity type {id}")))?
-                as i32
+            i32::from(pumpkin_data::extra_blocks::entity_type_id(id).ok_or_else(|| {
+                WritingError::Message(format!("Unknown block entity type {id}"))
+            })?)
         } else {
             0
         };
@@ -2807,13 +2804,9 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
         let type_id = seq.get_var_int()?.0;
         let tag = seq.get_nbt_with_version(&JavaMinecraftVersion::V_26_4)?;
-        let type_name = usize::try_from(type_id)
+        let type_name = u16::try_from(type_id)
             .ok()
-            .and_then(|idx| {
-                pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                    .get(idx)
-                    .copied()
-            })
+            .and_then(pumpkin_data::extra_blocks::entity_type_key)
             .ok_or_else(|| {
                 ReadingError::Message(format!("Unknown block entity type id {type_id}"))
             })?;
@@ -2822,7 +2815,7 @@ impl DataComponentCodec<Self> for BlockEntityDataImpl {
         } else {
             pumpkin_nbt::compound::NbtCompound::new()
         };
-        nbt.put_string("id", format!("minecraft:{type_name}"));
+        nbt.put_string("id", type_name);
         Ok(Self { nbt })
     }
 }

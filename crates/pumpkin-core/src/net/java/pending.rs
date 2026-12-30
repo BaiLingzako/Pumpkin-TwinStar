@@ -92,6 +92,8 @@ pub struct PendingConnection {
     pub known_packs_started: bool,
     /// Whether `CKnownPacks` was sent and its answer is still awaited.
     pub awaiting_known_packs: bool,
+    /// Outstanding TwinStar challenge, with a deadline independent of other packets.
+    pub(crate) twinstar: Option<(u64, tokio::time::Instant)>,
     /// Whether `CFinishConfig` was sent. `SAcknowledgeFinishConfig` is only valid after it.
     pub finish_config_sent: bool,
     /// For the connection packet events.
@@ -145,6 +147,7 @@ impl PendingConnection {
             login_success_sent: false,
             known_packs_started: false,
             awaiting_known_packs: false,
+            twinstar: None,
             finish_config_sent: false,
             pending_stream_keys: None,
             requested_compression: None,
@@ -198,12 +201,20 @@ impl PendingConnection {
 
     pub async fn get_packet(&mut self) -> Option<RawPacket> {
         let close_token = self.close_token.clone();
+        let deadline = self.twinstar.map_or_else(
+            || tokio::time::Instant::now() + HANDSHAKE_IDLE_TIMEOUT,
+            |(_, deadline)| deadline,
+        );
         let packet_result = tokio::select! {
             () = close_token.cancelled() => {
                 debug!("Canceling pending connection packet processing");
                 return None;
             },
-            () = tokio::time::sleep(HANDSHAKE_IDLE_TIMEOUT) => {
+            () = tokio::time::sleep_until(deadline) => {
+                if self.twinstar.is_some() {
+                    self.reject_twinstar("install matching Fabric modules (timeout)").await;
+                    return None;
+                }
                 debug!(
                     "Client {} sent nothing for {}s before finishing login, dropping it",
                     self.id,
@@ -644,8 +655,12 @@ impl PendingConnection {
                 Ok(None)
             }
             id if id == SPluginMessage::to_id(version) => {
-                self.handle_plugin_message(SPluginMessage::read(&mut payload, &version)?)
-                    .await;
+                let message = SPluginMessage::read(&mut payload, &version)?;
+                if message.channel == "twinstar:reply" && crate::twinstar::plan().is_some() {
+                    self.answer_twinstar(server, message.data).await;
+                } else {
+                    self.handle_plugin_message(message).await;
+                }
                 Ok(None)
             }
             id if id == SAcknowledgeFinishConfig::to_id(version) => {

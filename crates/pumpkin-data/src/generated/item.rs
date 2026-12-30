@@ -139447,8 +139447,7 @@ impl Item {
     #[doc = "Try to parse an item from a resource location string."]
     #[must_use]
     pub fn from_registry_key(name: &str) -> Option<&'static Self> {
-        let name = name.strip_prefix("minecraft:").unwrap_or(name);
-        match name {
+        match name.strip_prefix("minecraft:").unwrap_or(name) {
             "abandoned_camp_map" => Some(&Self::ABANDONED_CAMP_MAP),
             "acacia_boat" => Some(&Self::ACACIA_BOAT),
             "acacia_button" => Some(&Self::ACACIA_BUTTON),
@@ -141149,12 +141148,13 @@ impl Item {
             "zombie_spawn_egg" => Some(&Self::ZOMBIE_SPAWN_EGG),
             "zombie_villager_spawn_egg" => Some(&Self::ZOMBIE_VILLAGER_SPAWN_EGG),
             "zombified_piglin_spawn_egg" => Some(&Self::ZOMBIFIED_PIGLIN_SPAWN_EGG),
-            _ => None,
+            _ => crate::extra_items::by_name(name),
         }
     }
+    pub const VANILLA_COUNT: u16 = 1686u16;
     #[doc = "Try to parse an item from a raw id."]
     #[must_use]
-    pub const fn from_id(id: u16) -> Option<&'static Self> {
+    pub fn from_id(id: u16) -> Option<&'static Self> {
         match id {
             1277 => Some(&Self::ABANDONED_CAMP_MAP),
             1006 => Some(&Self::ACACIA_BOAT),
@@ -142842,7 +142842,7 @@ impl Item {
             1358 => Some(&Self::ZOMBIE_SPAWN_EGG),
             1361 => Some(&Self::ZOMBIE_VILLAGER_SPAWN_EGG),
             1388 => Some(&Self::ZOMBIFIED_PIGLIN_SPAWN_EGG),
-            _ => None,
+            _ => crate::extra_items::by_id(id),
         }
     }
 }

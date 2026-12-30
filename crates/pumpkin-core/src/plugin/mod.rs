@@ -64,7 +64,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 17;
+pub const PLUGIN_API_VERSION: u32 = 0x5453_0811; // TwinStar ABI 8, upstream generation 17.
 
 const PLUGIN_DIR: &str = "./plugins";
 // Older decisions were keyed by a declared name or a separate read of the path.
@@ -559,6 +559,8 @@ pub struct PluginId {
 /// Core plugin management system
 #[repr(C)]
 pub struct PluginManager {
+    // Read through the manager so a native library sees the host's lifecycle state.
+    pub(crate) twinstar: Option<&'static crate::twinstar::Plan>,
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
     next_plugin_token: AtomicU64,
     loaders: RwLock<Vec<RegisteredLoader>>,
@@ -649,6 +651,7 @@ impl PluginManager {
             })
             .collect();
         Self {
+            twinstar: crate::twinstar::plan(),
             plugins: SyncRwLock::new(Vec::new()),
             next_plugin_token: AtomicU64::new(0),
             loaders: RwLock::new(loaders),
@@ -1311,12 +1314,39 @@ impl PluginManager {
         Ok((id, task))
     }
 
+    /// Resolve a named item in the dedicated host, including its frozen extensions.
+    /// Native plugins must use this entry point to avoid a DLL-local copy of the table.
+    #[must_use]
+    pub fn twinstar_item(&self, key: &str) -> Option<&'static pumpkin_data::item::Item> {
+        (self.twinstar?.lookup)(key)
+    }
+
+    #[must_use]
+    pub fn twinstar_item_by_id(&self, id: u16) -> Option<&'static pumpkin_data::item::Item> {
+        (self.twinstar?.lookup_id)(id)
+    }
+
+    fn require_mutable(&self) -> Result<(), ManagerError> {
+        if self.twinstar.is_some() {
+            return Err(ManagerError::DependencyError(
+                "TwinStar plugins are frozen until shutdown".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Load all plugins from the plugin directory
     #[allow(clippy::too_many_lines)]
     pub async fn load_plugins(
         self: &Arc<Self>,
         server: &Arc<Server>,
     ) -> Result<std::time::Duration, ManagerError> {
+        if self.twinstar.is_some_and(|plan| {
+            plan.scanning
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+        }) {
+            self.require_mutable()?;
+        }
         let path = Path::new(PLUGIN_DIR);
 
         if !path.exists() {
@@ -1371,6 +1401,23 @@ impl PluginManager {
                         Ok((instance, metadata, loader_data)) => {
                             let library = PendingLibrary::new(loader, loader_data);
                             let instance = instance;
+                            let direct = library
+                                .data
+                                .as_ref()
+                                .is_some_and(|data| data.is::<libloading::Library>());
+                            if let Some(reason) = self.twinstar.and_then(|plan| {
+                                if direct && plan.requires_host_tables() {
+                                    Some(format!("TwinStar blocks and entities require host-bound plugins, incompatible Rust ABI at {}", path.display()))
+                                } else if !plan.accepts(&metadata, &path) {
+                                    Some(format!("TwinStar package mismatch at {}", path.display()))
+                                } else {
+                                    None
+                                }
+                            }) {
+                                library.discard(instance).await;
+                                self.discard_prepared(prepared_plugins, &reason).await;
+                                return Err(ManagerError::DependencyError(reason));
+                            }
                             // A rescan must not register a second copy of something still resident
                             if self.is_plugin_loaded(&metadata.name) {
                                 library.discard(instance).await;
@@ -1734,6 +1781,7 @@ impl PluginManager {
         server: &Arc<Server>,
         path: &Path,
     ) -> Result<LoadStart, ManagerError> {
+        self.require_mutable()?;
         if !server.advanced_config.plugins.enabled {
             return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                 "Plugin system is disabled in configuration".to_string(),

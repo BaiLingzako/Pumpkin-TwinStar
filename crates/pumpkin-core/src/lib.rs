@@ -55,6 +55,7 @@ pub mod block;
 pub mod command;
 pub mod crash;
 pub mod data;
+pub mod twinstar;
 pub mod enchantment;
 pub mod entity;
 pub mod error;
@@ -396,7 +397,9 @@ impl PumpkinServer {
             }
         }
 
-        Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
+        if twinstar::plan().is_none() {
+            Ticker::spawn(server.clone()).map_err(ServerSetupError::TickerSpawn)?;
+        }
 
         let nethernet_listener = Self::bind_nethernet(&server, ice_socket).await;
 
@@ -506,7 +509,7 @@ impl PumpkinServer {
 
     pub async fn unload_plugins(&self) {
         self.server.plugin_manager.stop_watcher().await;
-        if let Err(err) = self.server.plugin_manager.unload_all_plugins().await {
+        if let Err(err) = self.server.plugin_manager.unload_for_shutdown().await {
             error!("Error unloading plugins: {err}");
         } else {
             info!("All plugins unloaded successfully");

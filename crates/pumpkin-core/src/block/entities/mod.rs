@@ -735,7 +735,9 @@ pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> 
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
-    let factory = factories_by_id().get(id)?;
+    let Some(factory) = factories_by_id().get(id) else {
+        return crate::twinstar::attachment::restore(nbt, BlockPos::new(x, y, z));
+    };
     Some((factory.from_nbt)(nbt, BlockPos::new(x, y, z)))
 }
 
@@ -748,7 +750,9 @@ pub fn create_block_entity_for_state(
     if !block.has_block_entity() {
         return None;
     }
-    let name = BLOCK_ENTITY_TYPES.get(block.block_entity_type as usize)?;
+    let Some(name) = BLOCK_ENTITY_TYPES.get(block.block_entity_type as usize) else {
+        return crate::twinstar::attachment::create(block.block_entity_type, position);
+    };
     let factory = factories_by_name().get(name)?;
     factory.create_for_state.map_or_else(
         || factory.create.map(|create| create(position)),
@@ -764,7 +768,9 @@ pub fn create_block_entity(
     if block_entity_type_id == u16::MAX {
         return None;
     }
-    let name = BLOCK_ENTITY_TYPES.get(block_entity_type_id as usize)?;
+    let Some(name) = BLOCK_ENTITY_TYPES.get(block_entity_type_id as usize) else {
+        return crate::twinstar::attachment::create(block_entity_type_id, position);
+    };
     let factory = factories_by_name().get(name)?;
     factory.create.map(|create| create(position))
 }

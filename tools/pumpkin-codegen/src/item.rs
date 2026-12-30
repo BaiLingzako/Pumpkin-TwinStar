@@ -2213,6 +2213,7 @@ pub fn build() -> TokenStream {
         });
     }
 
+    let vanilla_count = u16::try_from(items.len()).expect("item registry exceeds u16");
     let mut type_from_raw_id_arms = TokenStream::new();
     let mut type_from_name = TokenStream::new();
 
@@ -2499,19 +2500,20 @@ pub fn build() -> TokenStream {
             #[doc = "Try to parse an item from a resource location string."]
             #[must_use]
             pub fn from_registry_key(name: &str) -> Option<&'static Self> {
-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
-                match name {
+                match name.strip_prefix("minecraft:").unwrap_or(name) {
                     #type_from_name
-                    _ => None
+                    _ => crate::extra_items::by_name(name)
                 }
             }
 
+            pub const VANILLA_COUNT: u16 = #vanilla_count;
+
             #[doc = "Try to parse an item from a raw id."]
             #[must_use]
-            pub const fn from_id(id: u16) -> Option<&'static Self> {
+            pub fn from_id(id: u16) -> Option<&'static Self> {
                 match id {
                     #type_from_raw_id_arms
-                    _ => None
+                    _ => crate::extra_items::by_id(id)
                 }
             }
         }

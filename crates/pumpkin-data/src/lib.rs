@@ -26,6 +26,9 @@ pub use loot_table as chest_loot_table;
 pub mod item;
 
 #[cfg(feature = "item")]
+pub mod extra_items;
+
+#[cfg(feature = "item")]
 pub mod item_stack;
 
 #[cfg(feature = "packet")]
@@ -168,6 +171,9 @@ pub mod entity_status;
 #[rustfmt::skip]
 #[path = "generated/entity_type.rs"]
 mod entity_type;
+
+#[cfg(feature = "entity_type")]
+pub mod extra_entities;
 
 #[cfg(feature = "spawn_egg")]
 #[rustfmt::skip]
@@ -493,6 +499,8 @@ pub mod block_rotation;
 pub mod block_state;
 #[cfg(feature = "block")]
 mod blocks;
+#[cfg(feature = "block")]
+pub mod extra_blocks;
 #[cfg(feature = "block")]
 pub mod speleothem;
 

@@ -134,6 +134,11 @@ impl Drop for UnloadGuard<'_> {
 impl PluginManager {
     /// Unload all loaded plugins
     pub async fn unload_all_plugins(self: &Arc<Self>) -> Result<(), ManagerError> {
+        self.require_mutable()?;
+        self.unload_for_shutdown().await
+    }
+
+    pub(crate) async fn unload_for_shutdown(self: &Arc<Self>) -> Result<(), ManagerError> {
         self.unload_active_plugins(false, |_| true).await.1
     }
 
@@ -275,6 +280,9 @@ impl PluginManager {
         self: &'a Arc<Self>,
         name: &'a str,
     ) -> BoxFuture<'a, Result<(), ManagerError>> {
+        if let Err(err) = self.require_mutable() {
+            return Box::pin(std::future::ready(Err(err)));
+        }
         self.unload_boxed(name, None)
     }
 
@@ -289,6 +297,7 @@ impl PluginManager {
 
     /// Unload the plugin `id` names, not a later load of the same name.
     pub async fn unload_loaded(self: &Arc<Self>, id: &PluginId) -> Result<(), ManagerError> {
+        self.require_mutable()?;
         // Another manager's token can match a load of this one
         if id.manager != self.id {
             return Err(ManagerError::PluginNotFound(id.name.clone()));

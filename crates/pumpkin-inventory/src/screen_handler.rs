@@ -302,6 +302,10 @@ pub trait ScreenHandler: Send + Sync {
         self.get_behaviour().window_type
     }
 
+    fn java_menu_id(&self) -> Option<i32> {
+        self.window_type().map(|kind| kind as i32)
+    }
+
     /// Returns this screen handler as an Any reference.
     fn as_any(&self) -> &dyn Any;
 
@@ -799,6 +803,10 @@ pub trait ScreenHandler: Send + Sync {
         self.sync_state();
     }
 
+    fn drop_from_slot(&self, player: &dyn InventoryPlayer, stack: ItemStack) {
+        player.drop_item(stack, true);
+    }
+
     /// Public entry point for slot click handling.
     fn on_slot_click(
         &mut self,
@@ -969,15 +977,15 @@ pub trait ScreenHandler: Send + Sync {
                             if drop_stack.is_empty() {
                                 break;
                             }
-                            player.drop_item(drop_stack, true);
+                            self.drop_from_slot(player, drop_stack);
                         }
                     } else {
                         let drop_stack = slot.safe_take(1, u8::MAX, player);
                         if !drop_stack.is_empty() {
-                            player.drop_item(drop_stack, true);
+                            self.drop_from_slot(player, drop_stack);
                         }
                     }
-                    if self.window_type().is_none() {
+                    if self.java_menu_id().is_none() {
                         let remaining = slot.get_cloned_stack();
                         if (5..9).contains(&slot_index) && remaining.is_empty() {
                             let eq_slot = prev_stack
@@ -1030,10 +1038,10 @@ pub trait ScreenHandler: Send + Sync {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if !cursor_stack.is_empty() {
                     if click_type == MouseClick::Left {
-                        player.drop_item(cursor_stack.clone(), true);
+                        self.drop_from_slot(player, cursor_stack.clone());
                         *cursor_stack = ItemStack::EMPTY.clone();
                     } else {
-                        player.drop_item(cursor_stack.split(1), true);
+                        self.drop_from_slot(player, cursor_stack.split(1));
                     }
                 }
             } else if action_type == SlotActionType::QuickMove {
@@ -1210,14 +1218,14 @@ pub trait ScreenHandler: Send + Sync {
 
                 if slot_stack.is_empty() {
                     if can_put && !cursor_stack.is_empty() {
-                        if self.window_type().is_none()
+                        if self.java_menu_id().is_none()
                             && equipment_slot.slot_type() == EquipmentType::HumanoidArmor
                             && (5..9).contains(&slot_index)
                             && slot.can_insert(&cursor_stack)
                         {
                             let equipped = cursor_stack.copy_with_count(1);
                             player.enqueue_equipment_change(equipment_slot, &equipped);
-                        } else if self.window_type().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
+                        } else if self.java_menu_id().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
                         {
                             let transfer_count = if click_type == MouseClick::Left {
                                 cursor_stack.item_count
@@ -1249,14 +1257,14 @@ pub trait ScreenHandler: Send + Sync {
                             *cursor_stack = taken.clone();
                             slot.on_take_item(player, &taken);
 
-                            if self.window_type().is_none() && (5..9).contains(&slot_index) {
+                            if self.java_menu_id().is_none() && (5..9).contains(&slot_index) {
                                 let equipment_slot = cursor_stack
                                     .get_data_component::<EquippableImpl>()
                                     .map_or(&EquipmentSlot::MAIN_HAND, |equippable| {
                                         equippable.slot
                                     });
                                 player.enqueue_equipment_change(equipment_slot, ItemStack::EMPTY);
-                            } else if self.window_type().is_none()
+                            } else if self.java_menu_id().is_none()
                                 && slot_index == OFF_HAND_SCREEN_SLOT
                             {
                                 // A right click leaves half the stack in the offhand
@@ -1277,12 +1285,12 @@ pub trait ScreenHandler: Send + Sync {
                         if !matching_stack && !can_grab {
                             return;
                         }
-                        if self.window_type().is_none()
+                        if self.java_menu_id().is_none()
                             && equipment_slot.slot_type() == EquipmentType::HumanoidArmor
                             && (5..9).contains(&slot_index)
                         {
                             player.enqueue_equipment_change(equipment_slot, &cursor_stack);
-                        } else if self.window_type().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
+                        } else if self.java_menu_id().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
                         {
                             player
                                 .enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &cursor_stack);
@@ -1368,7 +1376,7 @@ pub trait ScreenHandler: Send + Sync {
                         let mut displaced_stack = source_stack;
                         player_inventory.insert_stack_anywhere(&mut displaced_stack);
                         if !displaced_stack.is_empty() {
-                            player.drop_item(displaced_stack, true);
+                            self.drop_from_slot(player, displaced_stack);
                         }
                     } else {
                         player_inventory.set_stack(button as usize, source_stack.clone());

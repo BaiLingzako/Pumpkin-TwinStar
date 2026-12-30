@@ -282,12 +282,11 @@ pub trait ToFromWasmEvent {
 }
 
 pub(super) fn to_wasm_block_name(block: &'static Block) -> String {
-    format!("minecraft:{}", block.name)
+    block.full_key()
 }
 
 pub(super) fn from_wasm_block_name(block_name: &str) -> &'static Block {
-    Block::from_registry_key(block_name.strip_prefix("minecraft:").unwrap_or(block_name))
-        .unwrap_or(&Block::AIR)
+    Block::from_name(block_name).unwrap_or(&Block::AIR)
 }
 
 pub(super) fn to_wasm_entity_type(entity_type: &'static EntityType) -> String {

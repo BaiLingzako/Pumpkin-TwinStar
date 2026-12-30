@@ -702,6 +702,30 @@ impl Server {
         self.0.get_player_by_uuid(id.into())
     }
 
+    /// Register a shapeless recipe with exact stack components and optional slot returns during load.
+    pub async fn register_stack_recipe(
+        &self,
+        ctx: &HostContext<'_>,
+        ingredients: Vec<(ItemStack, Option<ItemStack>)>,
+        output: ItemStack,
+    ) -> Result<(), String> {
+        let owner = ctx.name.ok_or("missing module")?;
+        if !(1..=9).contains(&ingredients.len()) {
+            return Err("expected 1 to 9 ingredients".into());
+        }
+        let mut inputs = Vec::with_capacity(ingredients.len());
+        for (stack, remainder) in ingredients {
+            let value = stack.lock().await.clone();
+            let other = match remainder {
+                Some(item) => Some(item.lock().await.clone()),
+                None => None,
+            };
+            inputs.push((value, other));
+        }
+        let result = output.lock().await.clone();
+        pumpkin_core::twinstar::register_stack_recipe(owner, inputs, result)
+    }
+
     /// Subscribe on first call and drain completed timed uses of the caller's own items.
     /// Returns the missed count and at most 256 (player, hand, original stack) snapshots.
     #[must_use]

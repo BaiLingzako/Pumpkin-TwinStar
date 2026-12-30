@@ -48,6 +48,8 @@ use pumpkin_data::tag;
 use pumpkin_data::tag::Taggable;
 use pumpkin_protocol::codec::recipe::{DynamicRecipe, OwnedCraftingRecipe};
 
+pub mod stack_recipes;
+
 /// The result slot in a crafting screen.
 pub struct ResultSlot {
     /// The crafting inventory (grid) that provides recipe input.
@@ -89,7 +91,7 @@ impl RecipeResult {
     #[must_use]
     pub fn from_stack(stack: ItemStack, remaining_items: Option<Vec<Option<ItemStack>>>) -> Self {
         Self {
-            item_id: format!("minecraft:{}", stack.item.registry_key),
+            item_id: stack.item.full_key(),
             count: stack.item_count,
             pot_decorations: None,
             components: &[],
@@ -129,12 +131,11 @@ impl RecipeResult {
         slot: usize,
         ingredient: &ItemStack,
     ) -> Option<ItemStack> {
-        ingredient.crafting_remainder().or_else(|| {
-            self.remaining_items
-                .as_ref()
-                .and_then(|rems| rems.get(slot))
-                .and_then(Clone::clone)
-        })
+        self.remaining_items
+            .as_ref()
+            .and_then(|rems| rems.get(slot))
+            .and_then(Clone::clone)
+            .or_else(|| ingredient.crafting_remainder())
     }
 }
 
@@ -1008,12 +1009,14 @@ pub fn match_crafting_recipe(
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<RecipeResult> {
     let mut count: usize = 0;
+    let size = inventory.size();
+    let mut grid = stack_recipes::grid(size);
     let inventory_width = inventory.get_width();
     let mut top_x = 9;
     let mut top_y = 9;
     let mut bottom_x = 0;
     let mut bottom_y = 0;
-    for i in 0..inventory.size() {
+    for i in 0..size {
         let x = i % inventory_width;
         let y = i / inventory_width;
         let slot = inventory.get_stack(i);
@@ -1023,6 +1026,9 @@ pub fn match_crafting_recipe(
             bottom_x = bottom_x.max(x);
             bottom_y = bottom_y.max(y);
             count += 1;
+            if let Some(grid) = &mut grid {
+                grid.put(i, slot);
+            }
         }
     }
     if count == 0 {
@@ -1045,6 +1051,9 @@ pub fn match_crafting_recipe(
         }
     }
 
+    if let Some(matched) = grid.as_ref().and_then(|grid| grid.lookup(count)) {
+        return Some(matched);
+    }
     if let Some(provider) = provider {
         let dynamic = provider.get_dynamic_recipes();
         for recipe in &dynamic {

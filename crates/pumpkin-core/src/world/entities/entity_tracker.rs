@@ -261,6 +261,7 @@ impl PendingActorData {
 
 struct TrackingViewer {
     bedrock_spawn_queued: AtomicBool,
+    effects_pending: AtomicBool,
     forgotten: AtomicBool,
     player: Arc<Player>,
 }
@@ -277,6 +278,7 @@ pub struct TrackedEntity {
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
+    effects_pending: AtomicBool,
     tick_count: AtomicU32,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
@@ -322,6 +324,7 @@ impl TrackedEntity {
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
+            effects_pending: AtomicBool::new(false),
             tick_count: AtomicU32::new(0),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
@@ -1080,19 +1083,7 @@ impl TrackedEntity {
                         self.enqueue_java_pairing(client, viewer, data, None);
                     }
                     let _viewer = std::sync::RwLockWriteGuard::downgrade(viewers);
-                    if let Ok(effects) = living.active_effects.try_lock() {
-                        for effect in effects.values() {
-                            let (packet, _) = crate::entity::effect::effect_update_packets(
-                                self.entity_id,
-                                effect,
-                                false,
-                                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                            );
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                self.enqueue_java_pairing(client, viewer, data, None);
-                            }
-                        }
-                    }
+                    self.send_java_effects(viewer, client, living);
                 }
                 ClientPlatform::Bedrock(client) => {
                     self.send_bedrock_equipment(viewer, client, living);
@@ -1376,6 +1367,54 @@ impl TrackedEntity {
             client.serialize_packet(&living.bedrock_armor_from_equipment(&gear, &[]))
         {
             send(data, BedrockUpdate::Armor, &armor);
+        }
+    }
+
+    fn send_java_effects(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &JavaClient,
+        living: &crate::entity::living::LivingEntity,
+    ) {
+        let effects = match living.active_effects.try_lock() {
+            Ok(effects) => effects,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                viewer.effects_pending.store(true, Relaxed);
+                self.effects_pending.store(true, Ordering::Release);
+                return;
+            }
+        };
+        for effect in effects.values() {
+            let (packet, _) = crate::entity::effect::effect_update_packets(
+                self.entity_id,
+                effect,
+                false,
+                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            );
+            if let Ok(data) = client.serialize_packet(&packet) {
+                self.enqueue_java_pairing(client, viewer, data, None);
+            }
+        }
+    }
+
+    pub(crate) fn retry_effect_pairings(&self) {
+        let Ok(viewers) = self.seen_by.try_read() else {
+            return;
+        };
+        if !self.effects_pending.swap(false, Ordering::Acquire) {
+            return;
+        }
+        let Some(living) = self.entity.get_living_entity() else {
+            return;
+        };
+        for viewer in viewers.values() {
+            if viewer.effects_pending.swap(false, Relaxed)
+                && self.viewer_is_current(viewer, &viewers)
+                && let Some(client) = viewer.player.client.java()
+            {
+                self.send_java_effects(viewer, client, living);
+            }
         }
     }
 
@@ -1681,6 +1720,7 @@ impl TrackedEntity {
         };
         let viewer = Arc::new(TrackingViewer {
             bedrock_spawn_queued: AtomicBool::new(false),
+            effects_pending: AtomicBool::new(false),
             forgotten: AtomicBool::new(false),
             player: player.clone(),
         });
@@ -2154,6 +2194,9 @@ impl EntityTracker {
         }
 
         tracked_entities.par_iter().for_each(|tracked| {
+            if tracked.effects_pending.load(Relaxed) {
+                tracked.retry_effect_pairings();
+            }
             if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {

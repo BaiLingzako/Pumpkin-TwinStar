@@ -57,6 +57,7 @@ pub struct BlockInput {
     pub block: &'static Block,
     pub state_id: BlockStateId,
     pub defined_properties: Vec<Property>,
+    pub(crate) named_properties: Vec<(String, String)>,
     pub nbt: Option<NbtCompound>,
 }
 
@@ -72,6 +73,7 @@ impl BlockInput {
             block,
             state_id,
             defined_properties,
+            named_properties: Vec::new(),
             nbt,
         }
     }
@@ -80,6 +82,16 @@ impl BlockInput {
     pub fn overwrite_defined_properties(&self, state_id: BlockStateId) -> BlockStateId {
         if state_id == self.state_id {
             return state_id;
+        }
+        if !self.named_properties.is_empty() && state_id.to_block_id() == self.block.id {
+            return pumpkin_data::extra_blocks::resolve_from(
+                state_id,
+                self.named_properties
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str())),
+                false,
+            )
+            .unwrap_or(self.state_id);
         }
         self.block
             .apply_properties(state_id, &self.defined_properties)
@@ -102,6 +114,8 @@ fn read_block_properties(
     reader: &mut StringReader,
     block: &'static Block,
     block_id: &str,
+    named: &mut Vec<(String, String)>,
+    state: &mut BlockStateId,
 ) -> Result<Vec<Property>, CommandSyntaxError> {
     reader.skip();
     reader.skip_whitespace();
@@ -121,7 +135,7 @@ fn read_block_properties(
             ));
         }
 
-        if defined.iter().any(|p| p.key().to_str() == key) {
+        if defined.iter().any(|p| p.key().to_str() == key) || named.iter().any(|(k, _)| k == &key) {
             reader.set_cursor(key_start);
             return Err(ERROR_DUPLICATE_PROPERTY.create(
                 reader,
@@ -143,8 +157,23 @@ fn read_block_properties(
 
         let val_start = reader.cursor();
         let raw_value = reader.read_string()?;
-        let prop = match block.parse_property(&key, &raw_value) {
-            Ok(prop) => prop,
+        let parsed = if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+            pumpkin_data::extra_blocks::resolve_from(
+                *state,
+                [(key.as_str(), raw_value.as_str())],
+                false,
+            )
+            .map(|next| {
+                *state = next;
+                None
+            })
+            .ok_or(PropertyLookupError::InvalidValue)
+        } else {
+            block.parse_property(&key, &raw_value).map(Some)
+        };
+        match parsed {
+            Ok(Some(prop)) => defined.push(prop),
+            Ok(None) => named.push((key, raw_value)),
             Err(PropertyLookupError::UnknownProperty) => {
                 reader.set_cursor(key_start);
                 return Err(ERROR_UNKNOWN_PROPERTY.create(
@@ -162,8 +191,7 @@ fn read_block_properties(
                     TextComponent::text(key),
                 ));
             }
-        };
-        defined.push(prop);
+        }
 
         reader.skip_whitespace();
         if reader.can_read_char() {
@@ -209,20 +237,24 @@ fn parse_block_input_inner(
         return Err(INVALID_BLOCK_ERROR_TYPE.create(reader, TextComponent::text(id_str)));
     };
 
+    let mut named = Vec::new();
+    let mut state = block.default_state.id;
     let defined_properties = if reader.peek() == Some('[') {
-        read_block_properties(reader, block, &id_str)?
+        read_block_properties(reader, block, &id_str, &mut named, &mut state)?
     } else {
         Vec::new()
     };
 
-    let state_id = block.apply_properties(block.default_state.id, &defined_properties);
+    let state_id = block.apply_properties(state, &defined_properties);
     let nbt = if allow_nbt {
         parse_nbt_compound(reader)?
     } else {
         None
     };
 
-    Ok(BlockInput::new(block, state_id, defined_properties, nbt))
+    let mut input = BlockInput::new(block, state_id, defined_properties, nbt);
+    input.named_properties = named;
+    Ok(input)
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]

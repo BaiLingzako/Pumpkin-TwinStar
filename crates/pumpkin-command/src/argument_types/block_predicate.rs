@@ -30,6 +30,7 @@ pub enum BlockPredicate {
     Block {
         block: &'static Block,
         defined_properties: Vec<Property>,
+        named_properties: Vec<(String, String)>,
         nbt: Option<NbtCompound>,
     },
     Tag {
@@ -49,13 +50,18 @@ impl BlockPredicate {
         block_entity_nbt: impl FnOnce() -> Option<NbtCompound>,
     ) -> bool {
         let block = Block::from_state_id(state_id);
+        let matches = |k: &str, v: &str| block.property_value(state_id, k) == Some(v);
         let nbt = match self {
             Self::Block {
                 block: expected,
                 defined_properties,
+                named_properties,
                 nbt,
             } => {
                 if block.id != expected.id {
+                    return false;
+                }
+                if !named_properties.iter().all(|(k, v)| matches(k, v)) {
                     return false;
                 }
                 if !defined_properties.is_empty() {
@@ -81,19 +87,8 @@ impl BlockPredicate {
                 if !block_ids.contains(&block.id.as_u16()) {
                     return false;
                 }
-                if !properties.is_empty() {
-                    let Some(state_properties) = block.properties(state_id) else {
-                        return false;
-                    };
-                    let state_properties = state_properties.to_props();
-                    let all_match = properties.iter().all(|(key, value)| {
-                        block
-                            .parse_property(key, value)
-                            .is_ok_and(|prop| state_properties.contains(&prop))
-                    });
-                    if !all_match {
-                        return false;
-                    }
+                if !properties.iter().all(|(k, v)| matches(k, v)) {
+                    return false;
                 }
                 nbt
             }
@@ -227,6 +222,7 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for BlockPredicateArgument
             Ok(BlockPredicate::Block {
                 block: input.block,
                 defined_properties: input.defined_properties,
+                named_properties: input.named_properties,
                 nbt: input.nbt,
             })
         }

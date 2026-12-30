@@ -355,6 +355,68 @@ impl LivingEntityHandle {
             .collect()
     }
 
+    /// Returns the active resource keys, including effects outside the generated enum.
+    #[must_use]
+    pub fn get_active_effect_keys(&self) -> Vec<String> {
+        let Some(living) = self.0.get_living_entity() else {
+            return Vec::new();
+        };
+        let mut keys: Vec<_> = living
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .map(|effect| effect.minecraft_name.to_owned())
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    /// Returns ticks, amplifier, ambient, particles and icon flags.
+    #[must_use]
+    pub fn get_effect_by_key(&self, key: &str) -> Option<(i32, u8, bool, bool, bool)> {
+        let kind = pumpkin_data::effect::StatusEffect::from_minecraft_name(key)?;
+        let effect = self.0.get_living_entity()?.get_effect(kind)?;
+        Some((
+            effect.duration,
+            effect.amplifier,
+            effect.ambient,
+            effect.show_particles,
+            effect.show_icon,
+        ))
+    }
+
+    /// Applies a timed effect using normal merging. None removes it. A duration of -1 is infinite.
+    #[api(blocking)]
+    #[must_use]
+    pub fn set_effect_by_key(
+        &self,
+        key: &str,
+        effect: Option<(i32, u8, bool, bool, bool)>,
+    ) -> bool {
+        let Some(kind) = pumpkin_data::effect::StatusEffect::from_minecraft_name(key) else {
+            return false;
+        };
+        let Some(living) = self.0.get_living_entity() else {
+            return false;
+        };
+        let Some((duration, amplifier, ambient, show_particles, show_icon)) = effect else {
+            return living.remove_active_effect(kind);
+        };
+        if kind.instantaneous || duration < -1 || duration == 0 {
+            return false;
+        }
+        living.add_effect(pumpkin_data::potion::Effect {
+            effect_type: kind,
+            duration,
+            amplifier,
+            ambient,
+            show_particles,
+            show_icon,
+            blend: false,
+        })
+    }
+
     /// Clears all active status effects and resets modified attributes on this living entity.
     #[api(blocking)]
     pub fn clear_effects(&self) {

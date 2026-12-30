@@ -1112,6 +1112,12 @@ interface %world {
         get-effect: func(effect: status-effect-type) -> option<status-effect-instance>;
         /// Gets all active status effect instances on this living entity.
         get-active-effects: func() -> list<status-effect-instance>;
+        /// Returns the active resource keys, including effects outside the generated enum.
+        get-active-effect-keys: func() -> list<string>;
+        /// Returns ticks, amplifier, ambient, particles and icon flags.
+        get-effect-by-key: func(key: string) -> option<tuple<s32, u8, bool, bool, bool>>;
+        /// Applies a timed effect using normal merging. None removes it. A duration of -1 is infinite.
+        set-effect-by-key: async func(key: string, effect: option<tuple<s32, u8, bool, bool, bool>>) -> bool;
         /// Clears all active status effects and resets modified attributes on this living entity.
         clear-effects: async func();
         /// Returns whether this living entity is currently climbing (e.g. on a ladder or vine).

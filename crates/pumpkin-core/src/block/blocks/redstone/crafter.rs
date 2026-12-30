@@ -157,22 +157,54 @@ impl CrafterBlock {
             if let Some(server) = server.as_deref() {
                 crate::world::map::resolve_map_post_processing(&mut result_stack, server);
             }
-            if let Some(server) = server {
-                let mut event =
-                    crate::plugin::api::events::block::crafter_craft::CrafterCraftEvent::new(
-                        *pos,
-                        world.clone(),
-                        result_stack.clone(),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
+            use crate::plugin::api::events::block::crafter_craft::CrafterCraftEvent;
+            let mut snapshot = None;
+            if let Some(server) = server
+                && server.plugin_manager.has_handlers::<CrafterCraftEvent>()
+            {
+                snapshot = Some(
+                    crafter
+                        .items
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clone(),
+                );
+                let event = CrafterCraftEvent::new(*pos, world.clone(), result_stack.clone());
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled
+                    || !world
+                        .get_block_entity(pos)
+                        .is_some_and(|current| Arc::ptr_eq(&current, &block_entity))
+                {
                     return;
                 }
                 result_stack = event.result;
             }
+            let mut remainders = Vec::new();
+            {
+                let mut items = crafter
+                    .items
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if snapshot
+                    .as_ref()
+                    .is_some_and(|before| !items.iter().zip(before).all(|(a, b)| a.are_equal(b)))
+                {
+                    return;
+                }
+                for (i, stack) in items.iter_mut().enumerate() {
+                    if !stack.is_empty() {
+                        if let Some(rest) = recipe_result.remaining_item_for_slot(i, stack) {
+                            remainders.push(rest);
+                        }
+                        stack.decrement(1);
+                    }
+                }
+                crafter.mark_dirty();
+            }
+            let recipe_id = result_stack.item.full_key();
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
-            let recipe_id = result_stack.item.full_key();
             let center_pos = pos.to_centered_f64();
             let players = world.players.load();
             for player in players.iter() {
@@ -189,30 +221,9 @@ impl CrafterBlock {
                 }
             }
 
-            for i in 0..CrafterBlockEntity::INVENTORY_SIZE {
-                let stack = crafter.get_stack(i);
-                if !stack.is_empty()
-                    && let Some(mut remainder_stack) =
-                        recipe_result.remaining_item_for_slot(i, &stack)
-                {
-                    Self::dispense_item(
-                        world,
-                        pos,
-                        crafter,
-                        &mut remainder_stack,
-                        props.orientation,
-                    );
-                }
+            for mut remainder in remainders {
+                Self::dispense_item(world, pos, crafter, &mut remainder, props.orientation);
             }
-
-            for i in 0..CrafterBlockEntity::INVENTORY_SIZE {
-                let mut stack = crafter.get_stack(i);
-                if !stack.is_empty() {
-                    stack.decrement(1);
-                    crafter.set_stack(i, stack);
-                }
-            }
-            crafter.mark_dirty();
         } else {
             world.sync_world_event(WorldEvent::SoundCrafterFail, *pos, 0);
         }

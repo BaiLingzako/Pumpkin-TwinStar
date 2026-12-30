@@ -506,6 +506,34 @@ pub fn properties(
     }))
 }
 
+pub fn transform(
+    state: BlockStateId,
+    rotation: crate::Rotation,
+    mirror: crate::Mirror,
+) -> BlockStateId {
+    use crate::Property;
+    if rotation == crate::Rotation::None && mirror == crate::Mirror::None {
+        return state;
+    }
+    let Some(fields) = properties(state) else {
+        return state;
+    };
+    let axes: Vec<_> = fields
+        .filter(|(name, _)| matches!(*name, "facing" | "axis" | "orientation" | "rotation"))
+        .filter_map(|(key, value)| Property::from_str_pair(key, value))
+        .collect();
+    if axes.is_empty() {
+        return state;
+    }
+    let rotated = crate::transform_block_properties("", &axes, rotation, mirror);
+    resolve_from(
+        state,
+        rotated.iter().map(|p| (p.key_str(), p.value_str())),
+        false,
+    )
+    .unwrap_or(state)
+}
+
 /// Partial lookups inherit unspecified defaults. Stored palettes require all properties.
 pub fn resolve<'a>(
     block: &Block,

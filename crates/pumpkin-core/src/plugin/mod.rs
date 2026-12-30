@@ -1407,7 +1407,7 @@ impl PluginManager {
                                 .is_some_and(|data| data.is::<libloading::Library>());
                             if let Some(reason) = self.twinstar.and_then(|plan| {
                                 if direct && plan.requires_host_tables() {
-                                    Some(format!("TwinStar blocks and entities require host-bound plugins, incompatible Rust ABI at {}", path.display()))
+                                    Some(format!("TwinStar extended registries require host-bound plugins, incompatible Rust ABI at {}", path.display()))
                                 } else if !plan.accepts(&metadata, &path) {
                                     Some(format!("TwinStar package mismatch at {}", path.display()))
                                 } else {

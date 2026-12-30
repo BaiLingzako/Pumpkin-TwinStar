@@ -437,6 +437,9 @@ impl Block {
         if (rotation == Rotation::None && mirror == Mirror::None) || self.states.len() <= 1 {
             return BlockState::from_id(id);
         }
+        if self.id.as_u16() >= BlockId::COUNT {
+            return BlockState::from_id(crate::extra_blocks::transform(id, rotation, mirror));
+        }
         let mut values = [Property::Waterlogged(false); MAX_BLOCK_PROPERTIES];
         let count = self.property_slots.len();
         for (slot, value) in values.iter_mut().zip(self.property_values(id)) {

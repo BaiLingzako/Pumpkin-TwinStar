@@ -1129,26 +1129,30 @@ impl LivingEntity {
                     ));
                 }
             }
+        } else if let Some(player) = player {
+            player.pairing_equipment_pending.store(true, Relaxed);
         }
         if let Some(player) = player {
             let inventory = player.inventory();
-            let hand = match inventory.main_inventory.try_read() {
-                Ok(items) => Some(items[usize::from(inventory.get_selected_slot())].clone()),
-                Err(_) => self
-                    .reported_equipment
-                    .try_lock()
-                    .ok()
-                    .and_then(|last| last.get(&EquipmentSlot::MAIN_HAND).cloned()),
-            };
-            if let Some(stack) = hand.filter(|item| !item.is_empty()) {
-                items.push((EquipmentSlot::MAIN_HAND.discriminant(), stack.into()));
+            if let Ok(slots) = inventory.main_inventory.try_read() {
+                let hand = &slots[usize::from(inventory.get_selected_slot())];
+                if !hand.is_empty() {
+                    items.push((EquipmentSlot::MAIN_HAND.discriminant(), hand.clone().into()));
+                }
+            } else {
+                player.pairing_equipment_pending.store(true, Relaxed);
             }
         }
         items
     }
 
     pub(crate) fn report_equipment_changes(&self, player: &crate::entity::player::Player) {
+        let retry = player.pairing_equipment_pending.load(Relaxed);
+        if retry {
+            player.pairing_equipment_pending.store(false, Relaxed);
+        }
         let mut changed = Vec::new();
+        let mut resend = Vec::new();
         let reported = self
             .reported_equipment
             .lock()
@@ -1159,10 +1163,22 @@ impl LivingEntity {
             |slot, stack| {
                 if !stack.are_equal(reported.get(slot).unwrap_or(ItemStack::EMPTY)) {
                     changed.push((slot.clone(), stack.clone()));
+                } else if retry && !stack.is_empty() {
+                    resend.push((
+                        slot.discriminant(),
+                        ItemStackSerializer::from(stack.clone()),
+                    ));
                 }
             },
         );
         drop(reported);
+        if !resend.is_empty() {
+            let packet = CSetEquipment::new(self.entity_id().into(), resend);
+            self.entity
+                .world
+                .load()
+                .send_to_tracking_players(&self.entity, &packet);
+        }
         self.send_equipment_changes(&changed);
     }
 
@@ -2238,6 +2254,14 @@ impl LivingEntity {
     }
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
+        self.remove_effect_inner(effect_type, false)
+    }
+
+    pub fn remove_active_effect(&self, effect_type: &'static StatusEffect) -> bool {
+        self.remove_effect_inner(effect_type, true)
+    }
+
+    fn remove_effect_inner(&self, effect_type: &'static StatusEffect, require_active: bool) -> bool {
         // Remove the effect
         let succeeded = {
             let mut active = self
@@ -2252,6 +2276,9 @@ impl LivingEntity {
             self.invalidate_pairing_effect(effect_type);
             active.remove(&effect_type).is_some()
         };
+        if require_active && !succeeded {
+            return false;
+        }
 
         // Broadcast effect removal
         self.entity

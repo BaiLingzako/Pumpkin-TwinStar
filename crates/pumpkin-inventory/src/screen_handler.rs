@@ -968,11 +968,14 @@ pub trait ScreenHandler: Send + Sync {
                 let prev_stack = slot.get_cloned_stack();
                 if !prev_stack.is_empty() {
                     if button == 1 {
-                        // Throw all
-                        while slot
-                            .get_cloned_stack()
-                            .are_items_and_components_equal(&prev_stack)
-                        {
+                        // Crafting remainders can refill the output without exhausting a slot.
+                        for _ in 0..u8::MAX {
+                            if !slot
+                                .get_cloned_stack()
+                                .are_items_and_components_equal(&prev_stack)
+                            {
+                                break;
+                            }
                             let drop_stack = slot.safe_take(prev_stack.item_count, u8::MAX, player);
                             if drop_stack.is_empty() {
                                 break;
@@ -1057,15 +1060,15 @@ pub trait ScreenHandler: Send + Sync {
                     return;
                 }
 
-                let mut moved_stack = self.quick_move(player, slot_index);
-
-                while !moved_stack.is_empty()
-                    && ItemStack::are_items_and_components_equal(
-                        &slot.get_cloned_stack(),
-                        &moved_stack,
-                    )
-                {
-                    moved_stack = self.quick_move(player, slot_index);
+                for _ in 0..u8::MAX {
+                    let moved = self.quick_move(player, slot_index);
+                    if moved.is_empty()
+                        || !slot
+                            .get_cloned_stack()
+                            .are_items_and_components_equal(&moved)
+                    {
+                        break;
+                    }
                 }
             } else {
                 // Pickup
@@ -1225,7 +1228,8 @@ pub trait ScreenHandler: Send + Sync {
                         {
                             let equipped = cursor_stack.copy_with_count(1);
                             player.enqueue_equipment_change(equipment_slot, &equipped);
-                        } else if self.java_menu_id().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
+                        } else if self.java_menu_id().is_none()
+                            && slot_index == OFF_HAND_SCREEN_SLOT
                         {
                             let transfer_count = if click_type == MouseClick::Left {
                                 cursor_stack.item_count
@@ -1290,7 +1294,8 @@ pub trait ScreenHandler: Send + Sync {
                             && (5..9).contains(&slot_index)
                         {
                             player.enqueue_equipment_change(equipment_slot, &cursor_stack);
-                        } else if self.java_menu_id().is_none() && slot_index == OFF_HAND_SCREEN_SLOT
+                        } else if self.java_menu_id().is_none()
+                            && slot_index == OFF_HAND_SCREEN_SLOT
                         {
                             player
                                 .enqueue_equipment_change(&EquipmentSlot::OFF_HAND, &cursor_stack);

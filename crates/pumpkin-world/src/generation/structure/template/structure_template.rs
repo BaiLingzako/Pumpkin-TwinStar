@@ -257,6 +257,14 @@ impl std::hash::Hash for PaletteEntry {
 }
 
 impl PaletteEntry {
+    fn registered(name: &str) -> Option<&'static pumpkin_data::Block> {
+        if !name.contains(':') || name.starts_with("minecraft:") {
+            return None;
+        }
+        pumpkin_data::Block::from_name(name)
+            .filter(|b| b.id.as_u16() >= pumpkin_data::BlockId::COUNT)
+    }
+
     /// Creates a new palette entry with no properties.
     #[must_use]
     pub const fn new(name: String) -> Self {
@@ -302,7 +310,23 @@ impl PaletteEntry {
             |bracket_pos| {
                 let name = s[..bracket_pos].to_string();
                 let end_bracket = s.rfind(']').unwrap_or(s.len());
-                let props_str = &s[bracket_pos + 1..end_bracket];
+                let props_str = s.get(bracket_pos + 1..end_bracket).unwrap_or_default();
+                if let Some(block) = Self::registered(&name) {
+                    let fields = props_str
+                        .split(',')
+                        .map(|p| p.split_once('=').map(|(k, v)| (k.trim(), v.trim())))
+                        .collect::<Option<Vec<_>>>();
+                    let Some(id) = fields
+                        .and_then(|pairs| pumpkin_data::extra_blocks::resolve(block, pairs, false))
+                    else {
+                        return Self::new(s.to_owned());
+                    };
+                    return Self {
+                        name,
+                        properties: Vec::new(),
+                        state_id: Some(id),
+                    };
+                }
                 let properties = props_str
                     .split(',')
                     .filter_map(|p| {
@@ -340,6 +364,14 @@ impl PaletteEntry {
             return self.clone();
         }
 
+        if let Some(id) = self.state_id
+            && id.as_u16() >= pumpkin_data::BlockStateId::COUNT
+        {
+            return Self {
+                state_id: Some(pumpkin_data::extra_blocks::transform(id, rotation, mirror)),
+                ..self.clone()
+            };
+        }
         let properties = pumpkin_data::transform_block_properties(
             &self.name,
             &self.properties,
@@ -359,7 +391,18 @@ impl PaletteEntry {
     pub fn to_nbt_compound(&self) -> NbtCompound {
         let mut compound = NbtCompound::new();
         compound.put_string("id", self.name.clone());
-        if !self.properties.is_empty() {
+        if let Some(mut fields) = self
+            .state_id
+            .and_then(pumpkin_data::extra_blocks::properties)
+        {
+            let mut props = NbtCompound::new();
+            if fields.len() != 0 {
+                for (key, value) in &mut fields {
+                    props.put_string(key, value.to_owned());
+                }
+                compound.put_compound("properties", props);
+            }
+        } else if !self.properties.is_empty() {
             let mut props = NbtCompound::new();
             for p in &self.properties {
                 props.put_string(p.key_str(), p.value_str().to_string());
@@ -378,6 +421,31 @@ impl PaletteEntry {
             .or_else(|| entry_compound.get_string(""))
             .ok_or(TemplateError::MissingField("palette.id"))?
             .to_string();
+
+        if let Some(block) = Self::registered(&name) {
+            let id = match entry_compound
+                .get("properties")
+                .or_else(|| entry_compound.get("Properties"))
+            {
+                None => block.default_state.id,
+                Some(NbtTag::Compound(fields)) => {
+                    let pairs = fields
+                        .child_tags
+                        .iter()
+                        .map(|(key, value)| value.extract_string().map(|v| (key.as_ref(), v)))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or(TemplateError::InvalidFieldType("palette.properties"))?;
+                    pumpkin_data::extra_blocks::resolve(block, pairs, false)
+                        .ok_or(TemplateError::InvalidFieldType("palette.properties"))?
+                }
+                Some(_) => return Err(TemplateError::InvalidFieldType("palette.properties")),
+            };
+            return Ok(Self {
+                name,
+                properties: Vec::new(),
+                state_id: Some(id),
+            });
+        }
 
         let properties: Vec<pumpkin_data::Property> = entry_compound
             .get_compound("properties")

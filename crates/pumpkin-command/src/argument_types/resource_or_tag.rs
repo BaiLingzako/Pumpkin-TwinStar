@@ -89,7 +89,7 @@ fn find_mob_effect(id: &Identifier) -> Option<&'static StatusEffect> {
     if id.is_vanilla() {
         StatusEffect::from_name(id.path())
     } else {
-        None
+        pumpkin_data::extra_effects::by_name(&id.to_string())
     }
 }
 
@@ -117,6 +117,8 @@ fn suggest_for_registry(registry: &Identifier, builder: SuggestionsBuilder) -> S
     } else if *registry == MOB_EFFECT_REGISTRY {
         let effects = StatusEffect::ALL
             .iter()
+            .copied()
+            .chain(pumpkin_data::extra_effects::values())
             .map(|effect| effect.minecraft_name.to_string());
         builder.filter_and_suggest_iter(effects).build()
     } else if *registry == POI_REGISTRY {

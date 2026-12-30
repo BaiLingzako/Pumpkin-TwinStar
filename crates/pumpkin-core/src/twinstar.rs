@@ -8,6 +8,7 @@ use pumpkin_config::PumpkinConfig;
 use pumpkin_data::{
     Block, BlockId, entity::EntityType, extra_blocks, extra_entities, extra_items, item::Item,
 };
+use pumpkin_inventory::crafting::crafting_screen_handler::stack_recipes;
 use pumpkin_world::world_info::anvil::{LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -62,6 +63,8 @@ struct Module {
     blocks: BTreeMap<String, extra_blocks::Spec>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     entities: Vec<extra_entities::Spec>,
+    #[serde(default, deserialize_with = "named_definitions", skip_serializing)]
+    effects: BTreeMap<String, pumpkin_data::extra_effects::Spec>,
     #[serde(default, deserialize_with = "named_definitions", skip_serializing)]
     menus: BTreeMap<String, u16>,
 }
@@ -163,6 +166,8 @@ struct Ledger {
     blocks: BTreeMap<String, BlockBinding>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     entities: BTreeMap<String, EntityBinding>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    effects: BTreeSet<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -211,6 +216,9 @@ impl Ledger {
                 if self.schemas.get(id) != Some(storage) {
                     return Err(format!("world requires {id} storage {storage}").into());
                 }
+            }
+            if let Some(key) = old.ledger.effects.difference(&self.effects).next() {
+                return Err(format!("world requires effect {key}").into());
             }
             for (key, binding) in &old.ledger.entities {
                 if self.entities.get(key) != Some(binding) {
@@ -317,6 +325,7 @@ pub(crate) struct Plan {
 }
 
 struct Startup {
+    recipes: std::sync::Mutex<Option<stack_recipes::Book>>,
     packages: BTreeMap<String, Package>,
     ledger: Ledger,
     block_registry: String,
@@ -327,6 +336,26 @@ struct Startup {
 
 pub(crate) fn plan() -> Option<&'static Plan> {
     PLAN.get()
+}
+
+pub fn register_stack_recipe(
+    owner: &str,
+    inputs: Vec<stack_recipes::Input>,
+    output: pumpkin_data::item_stack::ItemStack,
+) -> std::result::Result<(), String> {
+    let startup = plan()
+        .and_then(|p| p.startup.load_full())
+        .ok_or("registration closed")?;
+    if !startup.packages.contains_key(owner) {
+        return Err("expected an active module".into());
+    }
+    let mut book = startup
+        .recipes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    book.as_mut()
+        .ok_or("registration closed")?
+        .insert(owner, inputs, output)
 }
 
 type CompletedUse = (
@@ -467,7 +496,10 @@ fn valid_key(id: &str, key: &str) -> bool {
 impl Plan {
     pub(crate) fn requires_host_tables(&self) -> bool {
         self.startup.load().as_ref().is_none_or(|s| {
-            !s.ledger.blocks.is_empty() || s.entity_registry.is_some() || s.menu_registry.is_some()
+            !s.ledger.blocks.is_empty()
+                || !s.ledger.effects.is_empty()
+                || s.entity_registry.is_some()
+                || s.menu_registry.is_some()
         })
     }
 
@@ -524,6 +556,19 @@ impl Startup {
             {
                 writeln!(registry, "R {key} {}", target.full_key())?;
             }
+        }
+        for effect in pumpkin_data::extra_effects::values() {
+            use pumpkin_data::effect::MobEffectCategory;
+            let category = match effect.category {
+                MobEffectCategory::Beneficial => "beneficial",
+                MobEffectCategory::Harmful => "harmful",
+                MobEffectCategory::Neutral => "neutral",
+            };
+            writeln!(
+                registry,
+                "E {} {} {category} {}",
+                effect.id, effect.minecraft_name, effect.color
+            )?;
         }
         #[derive(Serialize)]
         struct Boot<'a> {
@@ -784,6 +829,81 @@ fn check_file(path: &Path, max: u64) -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "installs a process-wide block registry"]
+fn named_states_commands_and_template_roundtrip() {
+    use pumpkin_command::{
+        argument_types::{
+            argument_type::ArgumentType, block::BlockArgumentType,
+            block_predicate::BlockPredicateArgumentType,
+        },
+        source::DummySource,
+    };
+    use pumpkin_data::{Mirror, Rotation};
+    use pumpkin_world::generation::structure::template::{BlockStateResolver, PaletteEntry};
+
+    let key = "fixture:panel";
+    let mut spec: extra_blocks::Spec = serde_json::from_str(
+        r#"{"properties":[
+        {"name":"shade","values":["ochre","blue"],"default":"ochre"},
+        {"name":"facing","values":["north","south","west","east"],"default":"north"}
+    ]}"#,
+    )
+    .unwrap();
+    spec.normalize().unwrap();
+    extra_blocks::install(&[(key.to_owned(), spec)].into(), |_| false).unwrap();
+    let parse =
+        |s: &str| ArgumentType::<DummySource>::parse(&BlockArgumentType, &mut StringReader::new(s));
+    let panel = parse("fixture:panel[facing=west,shade=blue]").unwrap();
+    let plain = parse("fixture:panel").unwrap();
+    let tint = parse("fixture:panel[shade=blue]").unwrap();
+    assert_ne!(plain.state_id, tint.state_id);
+    assert_eq!(
+        tint.overwrite_defined_properties(parse("fixture:panel[facing=west]").unwrap().state_id),
+        panel.state_id
+    );
+    let mut pattern = StringReader::new("fixture:panel[shade=blue]");
+    let predicate =
+        ArgumentType::<DummySource>::parse(&BlockPredicateArgumentType, &mut pattern).unwrap();
+    assert!(predicate.test(panel.state_id, || None));
+    assert!(!predicate.test(plain.state_id, || None));
+    for invalid in [
+        "fixture:panel[shade=grey]",
+        "fixture:panel[shade=blue,shade=ochre]",
+        "fixture:panel[missing=0]",
+    ] {
+        assert!(parse(invalid).is_err(), "{invalid}");
+    }
+    let invalid = PaletteEntry::from_string("fixture:panel[shade=grey,facing=west]");
+    assert!(BlockStateResolver::resolve_simple(&invalid).is_none());
+    let entry = PaletteEntry::from_string("fixture:panel[shade=blue,facing=west]");
+    assert_eq!(entry.state_id, Some(panel.state_id));
+    let saved = entry.to_nbt_compound();
+    let restored = PaletteEntry::from_nbt_compound(&saved).unwrap();
+    assert_eq!(restored.state_id, entry.state_id);
+    let north =
+        BlockStateResolver::resolve(&restored, Rotation::Clockwise90, Mirror::None).unwrap();
+    assert_eq!(north.id, tint.state_id);
+    assert_eq!(
+        restored.rotate(Rotation::Clockwise90).state_id,
+        Some(north.id)
+    );
+    let east = restored.mirror(Mirror::FrontBack);
+    assert_eq!(
+        east.state_id,
+        Some(
+            parse("fixture:panel[facing=east,shade=blue]")
+                .unwrap()
+                .state_id
+        )
+    );
+    let mut bad = saved;
+    let mut props = pumpkin_nbt::compound::NbtCompound::new();
+    props.put_string("shade", "grey".to_owned());
+    bad.put_compound("properties", props);
+    assert!(PaletteEntry::from_nbt_compound(&bad).is_err());
+}
+
 fn expand_component_defaults(
     id: pumpkin_data::data_component::DataComponent,
     tag: &mut pumpkin_nbt::tag::NbtTag,
@@ -793,7 +913,54 @@ fn expand_component_defaults(
     let NbtTag::Compound(fields) = tag else {
         return;
     };
+    fn expand_set(value: Option<&mut NbtTag>) {
+        let Some(value) = value else { return };
+        if let NbtTag::String(id) = value {
+            if id.starts_with('#') {
+                return;
+            }
+            *value = NbtTag::List(vec![NbtTag::String(id.clone())]);
+        }
+        if let NbtTag::List(ids) = value {
+            for item in ids {
+                if let NbtTag::String(key) = item
+                    && let Some(path) = key.strip_prefix("minecraft:")
+                    && !path.contains(':')
+                    && !path.starts_with('#')
+                {
+                    *key = path.into();
+                }
+            }
+        }
+    }
     match id {
+        Data::Repairable => expand_set(fields.child_tags.get_mut("items")),
+        Data::Tool => {
+            if let Some(NbtTag::List(rules)) = fields.child_tags.get_mut("rules") {
+                for rule in rules {
+                    if let NbtTag::Compound(row) = rule {
+                        expand_set(row.child_tags.get_mut("blocks"));
+                    }
+                }
+            }
+            if fields.get("default_mining_speed").is_none() {
+                fields.put_float("default_mining_speed", 1.0);
+            }
+            if fields.get("damage_per_block").is_none() {
+                fields.put_int("damage_per_block", 1);
+            }
+            if fields.get("can_destroy_blocks_in_creative").is_none() {
+                fields.put_bool("can_destroy_blocks_in_creative", true);
+            }
+        }
+        Data::Weapon => {
+            if fields.get("item_damage_per_attack").is_none() {
+                fields.put_int("item_damage_per_attack", 1);
+            }
+            if fields.get("disable_blocking_for_seconds").is_none() {
+                fields.put_float("disable_blocking_for_seconds", 0.0);
+            }
+        }
         Data::Food => {
             if fields.get("can_always_eat").is_none() {
                 fields.put_bool("can_always_eat", false);
@@ -860,6 +1027,29 @@ fn vanilla_component_defaults_preserve_explicit_fields() {
         );
     }
     for (kind, raw) in [
+        ("repairable", r#"{items:"minecraft:flint"}"#),
+        (
+            "repairable",
+            r#"{items:["minecraft:iron_ingot","minecraft:flint"]}"#,
+        ),
+        ("repairable", r##"{items:"#minecraft:planks"}"##),
+        ("tool", "{rules:[],can_destroy_blocks_in_creative:0b}"),
+        ("tool", r#"{rules:[{blocks:"minecraft:stone",speed:2.0f}]}"#),
+        ("weapon", "{}"),
+    ] {
+        assert!(parse(kind, raw).is_ok(), "{kind} {raw}");
+    }
+    for (kind, raw) in [
+        ("repairable", r#"{items:"test:missing"}"#),
+        (
+            "repairable",
+            r#"{items:["minecraft:flint","test:missing"]}"#,
+        ),
+        ("repairable", r#"{items:"minecraft:flint",unhandled:1}"#),
+        ("tool", "{rules:[{}]}"),
+        ("tool", "{rules:[],damage_per_block:-1}"),
+        ("tool", r#"{rules:[{blocks:"minecraft:stone",speed:-1}]}"#),
+        ("weapon", "{item_damage_per_attack:-1}"),
         ("food", "{nutrition:5}"),
         ("food", "{nutrition:5,saturation:3.2f,extra:1}"),
         ("consumable", "{animation:unexpected}"),
@@ -921,6 +1111,7 @@ pub fn prepare(config: &PumpkinConfig, converting: bool) -> Result<()> {
     let mut packages = BTreeMap::new();
     let mut blocks = BTreeMap::new();
     let mut entities = Vec::new();
+    let mut effects = BTreeMap::new();
     let mut menus = BTreeMap::new();
     let mut libraries = BTreeSet::new();
     let enabled = |id: &str| -> bool {
@@ -1042,6 +1233,12 @@ pub fn prepare(config: &PumpkinConfig, converting: bool) -> Result<()> {
                 return Err(format!("invalid or duplicate menu {key}").into());
             }
         }
+        for (key, spec) in std::mem::take(&mut m.effects) {
+            if !valid_key(id, &key) || !ledger.effects.insert(key.clone()) {
+                return Err(format!("invalid or duplicate effect {key}").into());
+            }
+            effects.insert(key, spec);
+        }
         for entity in std::mem::take(&mut m.entities) {
             let binding = if entity.mob {
                 EntityBinding::Mob
@@ -1081,6 +1278,7 @@ pub fn prepare(config: &PumpkinConfig, converting: bool) -> Result<()> {
         return Err("extension blocks require PUMP chunk storage".into());
     }
     extra_entities::install(&entities)?;
+    pumpkin_data::extra_effects::install(effects)?;
     let mut defaults = BTreeMap::new();
     let mut remainders = BTreeMap::new();
     for item in packages.values().flat_map(|p| &p.module.items) {
@@ -1121,6 +1319,7 @@ pub fn prepare(config: &PumpkinConfig, converting: bool) -> Result<()> {
             .collect(),
         menus,
         startup: arc_swap::ArcSwapOption::from(Some(Arc::new(Startup {
+            recipes: std::sync::Mutex::new(Some(stack_recipes::Book::default())),
             packages,
             ledger,
             block_registry,
@@ -1133,6 +1332,137 @@ pub fn prepare(config: &PumpkinConfig, converting: bool) -> Result<()> {
     .map_err(|_| "duplicate TwinStar start".into())
 }
 
+#[cfg(test)]
+#[tokio::test]
+async fn contended_java_pairing_retries_equipment_and_effects_once()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use crate::entity::{
+        EntityBase,
+        ai::test_support::{java_sound_recipient, read_java_packets_through_marker, server},
+    };
+    use pumpkin_data::{
+        data_component_impl::EquipmentSlot, dimension::Dimension, item_stack::ItemStack,
+        packet::CURRENT_MC_VERSION,
+    };
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket, ServerPacket,
+        java::{
+            client::play::{CKeepAlive, CSetEquipment, CUpdateMobEffect},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+    let (target, _peer) = java_sound_recipient(&server, &world, "Equipped")?;
+    world
+        .entity_tracker
+        .add_entity(&(target.clone() as Arc<dyn EntityBase>), &world);
+    let actor = target.get_entity().entity_id;
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(actor)
+        .ok_or("untracked player")?;
+    let living = &target.living_entity;
+    target.inventory.main_inventory.write().unwrap()[0] = ItemStack::new(1, &Item::IRON_SWORD);
+    living
+        .entity_equipment
+        .lock()
+        .unwrap()
+        .equipment
+        .insert(EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::CARROT));
+    living.report_equipment_changes(&target);
+    let damage =
+        || living.get_attribute_value(&pumpkin_data::attributes::Attributes::ATTACK_DAMAGE);
+    let base = damage();
+    assert!(living.add_effect(pumpkin_data::potion::Effect {
+        effect_type: &pumpkin_data::effect::StatusEffect::STRENGTH,
+        duration: 400,
+        amplifier: 0,
+        ambient: false,
+        show_particles: false,
+        show_icon: false,
+        blend: false,
+    }));
+    let boosted = damage();
+    assert!(boosted > base);
+    let (observer, peer) = java_sound_recipient(&server, &world, "Watching")?;
+    target.get_entity().set_invisible(true);
+    assert!(!living.remove_active_effect(&pumpkin_data::effect::StatusEffect::INVISIBILITY));
+    assert!(
+        target
+            .get_entity()
+            .invisible
+            .load(std::sync::atomic::Ordering::Relaxed)
+    );
+    target.get_entity().set_invisible(false);
+    {
+        let _effects = living.active_effects.lock().unwrap();
+        tracked.add_pairing(&observer);
+        tracked.retry_effect_pairings();
+    }
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let client = observer.client.java().ok_or("not java")?;
+    let version = CURRENT_MC_VERSION;
+    for n in 0..=3 {
+        match n {
+            1 => {
+                let _gear = living.entity_equipment.lock().unwrap();
+                assert_eq!(living.try_pairing_equipment(Some(&target)).len(), 1);
+            }
+            2 => {
+                let _slot = target.inventory.main_inventory.write().unwrap();
+                assert_eq!(living.try_pairing_equipment(Some(&target)).len(), 1);
+            }
+            _ => {}
+        }
+        if n > 0 {
+            tracked.retry_effect_pairings();
+            living.report_equipment_changes(&target);
+            assert_eq!(damage(), boosted);
+        }
+        assert!(
+            client
+                .try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(n))?)
+        );
+        let packets = read_java_packets_through_marker(&mut decoder, version, n).await?;
+        let mut equipment = Vec::new();
+        let mut effects = Vec::new();
+        for packet in packets {
+            if packet.id == CUpdateMobEffect::to_id(version) {
+                use pumpkin_protocol::ser::NetworkReadExt;
+                let mut payload = packet.payload.as_ref();
+                if payload.get_var_int()?.0 == actor {
+                    effects.push(payload.get_var_int()?.0);
+                }
+            }
+            if packet.id == CSetEquipment::to_id(version) {
+                let update = CSetEquipment::read(&mut packet.payload.as_ref(), &version)?;
+                if update.entity_id.0 == actor {
+                    equipment.extend(update.equipment.iter().map(|(_, s)| s.0.item.id));
+                }
+            }
+        }
+        if n == 1 {
+            assert_eq!(
+                effects,
+                [i32::from(pumpkin_data::effect::StatusEffect::STRENGTH.id)]
+            );
+        } else {
+            assert!(effects.is_empty(), "{n} {effects:?}");
+        }
+        if n < 3 {
+            assert!(
+                equipment.contains(&Item::IRON_SWORD.id) && equipment.contains(&Item::CARROT.id),
+                "{n} {equipment:?}"
+            );
+        } else {
+            assert!(equipment.is_empty());
+        }
+    }
+    Ok(())
+}
+
 /// Require live, matching instances before the first tick and the first admission.
 pub async fn activate(server: &Arc<Server>) -> Result<()> {
     let plan = plan()
@@ -1140,6 +1470,12 @@ pub async fn activate(server: &Arc<Server>) -> Result<()> {
         .startup
         .swap(None)
         .ok_or("TwinStar activation already consumed")?;
+    plan.recipes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or("missing stack recipes")?
+        .freeze()?;
     let entries = server.plugin_manager.plugin_entries().await;
     for name in std::iter::once(PLATFORM).chain(plan.packages.keys().map(String::as_str)) {
         let mut matches = entries.iter().filter(|entry| entry.name() == name);

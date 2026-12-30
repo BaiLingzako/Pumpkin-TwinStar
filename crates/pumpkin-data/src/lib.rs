@@ -324,6 +324,8 @@ pub mod suspicious_effects;
 #[rustfmt::skip]
 #[path = "generated/effect.rs"]
 pub mod effect;
+#[cfg(feature = "effect")]
+pub mod extra_effects;
 
 #[cfg(feature = "structures")]
 #[rustfmt::skip]

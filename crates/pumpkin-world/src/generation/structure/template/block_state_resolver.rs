@@ -56,6 +56,11 @@ impl BlockStateResolver {
         mirror: Mirror,
     ) -> Option<&'static BlockState> {
         if let Some(state_id) = entry.state_id {
+            if state_id.as_u16() >= pumpkin_data::BlockStateId::COUNT {
+                return Some(BlockState::from_id(pumpkin_data::extra_blocks::transform(
+                    state_id, rotation, mirror,
+                )));
+            }
             if (rotation == Rotation::None && mirror == Mirror::None)
                 || !has_transformable_property(&entry.properties)
             {
@@ -86,6 +91,19 @@ impl BlockStateResolver {
         // If no properties, return default state
         if entry.properties.is_empty() {
             return Some(block.default_state);
+        }
+        if block.id.as_u16() >= pumpkin_data::BlockId::COUNT {
+            let pairs = entry
+                .properties
+                .iter()
+                .map(|p| (p.key_str(), p.value_str()));
+            let id = pumpkin_data::extra_blocks::resolve(block, pairs, false)?;
+            return Some(BlockState::from_id(pumpkin_data::extra_blocks::transform(
+                id, rotation, mirror,
+            )));
+        }
+        if block.property_slots.is_empty() {
+            return None;
         }
 
         // Transform properties for rotation/mirror using the unified vanilla logic

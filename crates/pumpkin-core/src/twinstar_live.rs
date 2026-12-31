@@ -91,6 +91,16 @@ pub(crate) fn close_inventories(entities: &[Entity]) {
 }
 
 impl ChunkEntities {
+    pub(crate) fn snapshot(&self) -> (Vec<Entity>, usize) {
+        let mut batch = Vec::with_capacity(self.len());
+        batch.extend(self.ordinary.values().cloned());
+        let first = batch.len();
+        if let Some(group) = &self.registered {
+            batch.extend(group.entries.values().cloned());
+        }
+        (batch, first)
+    }
+
     /// An unwatched but still loaded chunk remains writable through the plugin API.
     pub(crate) fn for_unwatch(&self) -> Vec<Entity> {
         self.ordinary.values().cloned().collect()

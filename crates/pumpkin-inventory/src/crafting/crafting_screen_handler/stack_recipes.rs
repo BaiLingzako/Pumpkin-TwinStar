@@ -1,6 +1,41 @@
 //! Frozen shapeless recipes with exact per-stack components.
 use super::{ItemStack, RecipeResult};
-use std::{collections::HashMap, sync::OnceLock};
+use pumpkin_data::data_component_impl::{CustomDataImpl, DamageImpl};
+use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+use rustc_hash::FxBuildHasher;
+use std::{collections::HashMap, hash::BuildHasher, sync::OnceLock};
+
+type Variants = HashMap<u64, Vec<Recipe>>;
+
+// Order-independent hints for common scalar fields. Deeper data and
+// collisions are resolved by the full component comparison in positions().
+fn fields(tag: &NbtCompound, nested: bool) -> u64 {
+    if tag.child_tags.len() > 16 {
+        return 0;
+    }
+    tag.child_tags.iter().fold(0, |acc, (k, v)| {
+        let part = match v {
+            NbtTag::Byte(i) => FxBuildHasher.hash_one((k, i)),
+            NbtTag::Short(i) => FxBuildHasher.hash_one((k, i)),
+            NbtTag::Int(i) => FxBuildHasher.hash_one((k, i)),
+            NbtTag::Long(i) => FxBuildHasher.hash_one((k, i)),
+            NbtTag::String(s) => FxBuildHasher.hash_one((k, s)),
+            NbtTag::Compound(c) if !nested => FxBuildHasher.hash_one((k, fields(c, true))),
+            _ => 0,
+        };
+        acc.wrapping_add(part)
+    })
+}
+
+fn variant<'a>(items: impl Iterator<Item = &'a ItemStack>) -> u64 {
+    items.filter(|s| !s.patch.is_empty()).fold(0, |acc, s| {
+        let data = s
+            .get_data_component::<CustomDataImpl>()
+            .map(|v| fields(&v.data, false));
+        let damage = s.get_data_component::<DamageImpl>();
+        acc.wrapping_add(FxBuildHasher.hash_one((s.item.id, s.patch.len(), damage, data)))
+    })
+}
 
 pub type Input = (ItemStack, Option<ItemStack>);
 
@@ -12,7 +47,7 @@ struct Recipe {
 
 #[derive(Default)]
 pub struct Book {
-    rows: HashMap<[u16; 9], Vec<Recipe>>,
+    rows: HashMap<[u16; 9], Variants>,
     counts: u16,
 }
 
@@ -85,7 +120,13 @@ impl Book {
         }
         check(&output, false)?;
         let key = signature(ingredients.iter().map(|p| &p.0));
-        let rows = self.rows.entry(key).or_default();
+        let sub = variant(ingredients.iter().map(|p| &p.0));
+        let rows = self
+            .rows
+            .entry(key)
+            .or_default()
+            .entry(sub)
+            .or_insert_with(|| Vec::with_capacity(1));
         if let Some(other) = rows.iter().find(|r| {
             r.positions(ingredients.iter().enumerate().map(|(i, p)| (i, &p.0)))
                 .is_some()
@@ -126,59 +167,60 @@ impl Book {
 
     #[cfg(test)]
     fn resolve(&self, size: usize, stacks: &[(usize, ItemStack)]) -> Option<RecipeResult> {
-        let mut grid = self.grid(size)?;
-        for (pos, item) in stacks {
-            grid.put(*pos, item.clone());
+        let mut items = vec![ItemStack::EMPTY.clone(); size];
+        for (pos, stack) in stacks {
+            items[*pos] = stack.clone();
         }
-        grid.lookup(stacks.len())
+        self.lookup(&items, stacks.len())
     }
 
-    fn grid(&self, size: usize) -> Option<Grid<'_>> {
-        if size > 9 {
+    fn lookup(&self, items: &[ItemStack], count: usize) -> Option<RecipeResult> {
+        if items.len() > 9 || count > items.len() || self.counts & (1 << count) == 0 {
             return None;
         }
-        Some(Grid {
-            book: self,
-            size,
-            slots: [const { None }; 9],
-        })
-    }
-}
-
-pub(super) struct Grid<'a> {
-    book: &'a Book,
-    size: usize,
-    slots: [Option<ItemStack>; 9],
-}
-
-pub(super) fn grid(size: usize) -> Option<Grid<'static>> {
-    ACTIVE.get()?.grid(size)
-}
-
-impl Grid<'_> {
-    pub(super) fn put(&mut self, index: usize, stack: ItemStack) {
-        self.slots[index] = Some(stack);
-    }
-
-    pub(super) fn lookup(&self, count: usize) -> Option<RecipeResult> {
-        if count > self.size || self.book.counts & (1 << count) == 0 {
-            return None;
-        }
-        let slots = &self.slots[..self.size];
-        let rows = self.book.rows.get(&signature(slots.iter().flatten()))?;
+        let slots = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !item.is_empty());
+        let rows = self
+            .rows
+            .get(&signature(slots.clone().map(|(_, item)| item)))?
+            .get(&variant(slots.clone().map(|(_, item)| item)))?;
         rows.iter().find_map(|row| {
-            let positions = row.positions(
-                slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, item)| item.as_ref().map(|item| (i, item))),
-            )?;
-            let mut returns = vec![None; self.size];
+            let positions = row.positions(slots.clone())?;
+            let mut returns = vec![None; items.len()];
             for ((_, remainder), slot) in row.ingredients.iter().zip(positions) {
                 returns[slot] = remainder.clone();
             }
             Some(RecipeResult::from_stack(row.output.clone(), Some(returns)))
         })
+    }
+}
+
+pub(super) struct Grid<'a> {
+    pub(super) items: &'a [ItemStack],
+    pub(super) width: usize,
+}
+
+impl Grid<'_> {
+    pub(super) fn size(&self) -> usize {
+        self.items.len()
+    }
+
+    pub(super) fn get_width(&self) -> usize {
+        self.width
+    }
+
+    pub(super) fn get_height(&self) -> usize {
+        self.items.len() / self.width
+    }
+
+    pub(super) fn get_stack(&self, index: usize) -> ItemStack {
+        self.items[index].clone()
+    }
+
+    pub(super) fn lookup(&self, count: usize) -> Option<RecipeResult> {
+        ACTIVE.get()?.lookup(self.items, count)
     }
 }
 
@@ -193,6 +235,41 @@ mod tests {
         let mut x = stack(&Item::IRON_AXE);
         x.set_data_component(DamageImpl { damage: value });
         x
+    }
+
+    #[test]
+    fn shaped_rows_match_the_occupied_rectangle() {
+        use super::super::{GenericRecipe, recipe_matches};
+        use pumpkin_data::recipes::RecipeCategoryTypes;
+        use pumpkin_protocol::codec::recipe::{
+            OwnedCraftingRecipe, OwnedRecipeIngredient, OwnedRecipeResult,
+        };
+
+        let mut items = vec![ItemStack::EMPTY.clone(); 9];
+        items[5] = stack(&Item::APPLE);
+        items[8] = stack(&Item::APPLE);
+        let grid = Grid {
+            items: &items,
+            width: 3,
+        };
+        let matches = |second: &str| {
+            let recipe = OwnedCraftingRecipe::Shaped {
+                recipe_id: None,
+                category: RecipeCategoryTypes::Misc,
+                group: None,
+                show_notification: false,
+                key: vec![('A', OwnedRecipeIngredient::Simple("minecraft:apple".into()))],
+                pattern: vec!["A".into(), second.into()],
+                result: OwnedRecipeResult {
+                    item_id: "minecraft:bread".into(),
+                    count: 1,
+                },
+            };
+            recipe_matches(GenericRecipe::Dynamic(&recipe), 2, 1, 2, 1, 2, &grid).is_some()
+        };
+        assert!(matches("A"));
+        assert!(!matches("A "));
+        assert!(!matches(""));
     }
 
     #[test]
@@ -233,6 +310,38 @@ mod tests {
         wrong[1].1 = tool(8);
         assert!(book.resolve(9, &wrong).is_none());
         assert!(book.resolve(9, &wrong[0..2]).is_none());
+    }
+
+    #[test]
+    fn stack_variants_keep_order_independent_exact_matching() {
+        fn marked(n: i32, value: f32, reverse: bool) -> ItemStack {
+            let mut stack = stack(&Item::PAPER);
+            let mut label = NbtCompound::new();
+            if reverse {
+                label.put_float("value", value);
+                label.put_int("index", n);
+            } else {
+                label.put_int("index", n);
+                label.put_float("value", value);
+            }
+            let mut data = NbtCompound::new();
+            data.put_compound("sample", label);
+            stack.set_data_component(CustomDataImpl::new(data));
+            stack
+        }
+
+        let mut book = Book::default();
+        for (n, value, result) in [(1, 0.5, 1), (1, 1.5, 2), (2, 0.5, 3)] {
+            let inputs = vec![(tool(1), None), (marked(n, value, false), None)];
+            book.insert("sample", inputs, tool(result)).unwrap();
+            let reverse = vec![(marked(n, value, true), None), (tool(1), None)];
+            assert!(book.insert("other", reverse, tool(4)).is_err());
+            let grid = [(0, marked(n, value, true).copy_with_count(4)), (2, tool(1))];
+            let output = book.resolve(4, &grid).unwrap();
+            assert!(output.to_item_stack().are_equal(&tool(result)));
+        }
+        let missing = [(1, tool(1)), (2, marked(1, 2.5, false))];
+        assert!(book.resolve(4, &missing).is_none());
     }
 
     #[test]

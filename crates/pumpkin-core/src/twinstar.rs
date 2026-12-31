@@ -1351,6 +1351,22 @@ async fn contended_java_pairing_retries_equipment_and_effects_once()
             packet_decoder::TCPNetworkDecoder,
         },
     };
+    #[track_caller]
+    fn while_locked<G>(guard: G, pair: impl FnOnce() + Send) {
+        let runtime = tokio::runtime::Handle::current();
+        let completed = std::thread::scope(|scope| {
+            let (sent, finished) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let _runtime = runtime.enter();
+                pair();
+                let _ = sent.send(());
+            });
+            let result = finished.recv_timeout(std::time::Duration::from_secs(5));
+            drop(guard);
+            result
+        });
+        completed.expect("pairing waited on locked state");
+    }
     let folder = tempfile::tempdir()?;
     let server = server(&folder).await?;
     let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
@@ -1396,37 +1412,60 @@ async fn contended_java_pairing_retries_equipment_and_effects_once()
             .load(std::sync::atomic::Ordering::Relaxed)
     );
     target.get_entity().set_invisible(false);
+    let stand = crate::entity::r#type::from_type(
+        &EntityType::ARMOR_STAND,
+        target.get_entity().pos.load(),
+        &world,
+        uuid::Uuid::new_v4(),
+    );
+    let stand_id = stand.get_entity().entity_id;
+    assert!(world.add_entity_silent(stand.clone()));
+    let npc = world
+        .entity_tracker
+        .get_tracked_entity(stand_id)
+        .ok_or("untracked armor stand")?;
     {
-        let _effects = living.active_effects.lock().unwrap();
-        tracked.add_pairing(&observer);
-        tracked.retry_effect_pairings();
+        let mut gear = stand
+            .get_living_entity()
+            .unwrap()
+            .entity_equipment
+            .lock()
+            .unwrap();
+        gear.equipment
+            .insert(EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::BOW));
+        while_locked(gear, || {
+            npc.add_pairing(&observer);
+            npc.retry_pairings();
+        });
     }
+    let pair = || {
+        tracked.add_pairing(&observer);
+        tracked.retry_pairings();
+    };
+    while_locked(living.active_effects.lock().unwrap(), pair);
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     let client = observer.client.java().ok_or("not java")?;
     let version = CURRENT_MC_VERSION;
-    for n in 0..=3 {
-        match n {
-            1 => {
-                let _gear = living.entity_equipment.lock().unwrap();
-                assert_eq!(living.try_pairing_equipment(Some(&target)).len(), 1);
+    for n in 0..=7 {
+        if matches!(n, 2 | 4 | 6) {
+            tracked.forget_player(&observer);
+            if n == 4 {
+                while_locked(target.inventory.main_inventory.write().unwrap(), pair);
+            } else {
+                while_locked(living.entity_equipment.lock().unwrap(), pair);
             }
-            2 => {
-                let _slot = target.inventory.main_inventory.write().unwrap();
-                assert_eq!(living.try_pairing_equipment(Some(&target)).len(), 1);
-            }
-            _ => {}
+        } else if n > 0 {
+            tracked.retry_pairings();
+            npc.retry_pairings();
         }
-        if n > 0 {
-            tracked.retry_effect_pairings();
-            living.report_equipment_changes(&target);
-            assert_eq!(damage(), boosted);
-        }
+        assert_eq!(damage(), boosted);
         assert!(
             client
                 .try_enqueue_packet_data_unobserved(client.serialize_packet(&CKeepAlive::new(n))?)
         );
         let packets = read_java_packets_through_marker(&mut decoder, version, n).await?;
         let mut equipment = Vec::new();
+        let mut bows = Vec::new();
         let mut effects = Vec::new();
         for packet in packets {
             if packet.id == CUpdateMobEffect::to_id(version) {
@@ -1440,10 +1479,13 @@ async fn contended_java_pairing_retries_equipment_and_effects_once()
                 let update = CSetEquipment::read(&mut packet.payload.as_ref(), &version)?;
                 if update.entity_id.0 == actor {
                     equipment.extend(update.equipment.iter().map(|(_, s)| s.0.item.id));
+                } else if update.entity_id.0 == stand_id {
+                    bows.extend(update.equipment.iter().map(|(_, s)| s.0.item.id));
                 }
             }
         }
-        if n == 1 {
+        assert_eq!(bows, if n == 1 { vec![Item::BOW.id] } else { vec![] });
+        if matches!(n, 1 | 2 | 4 | 6) {
             assert_eq!(
                 effects,
                 [i32::from(pumpkin_data::effect::StatusEffect::STRENGTH.id)]
@@ -1451,13 +1493,17 @@ async fn contended_java_pairing_retries_equipment_and_effects_once()
         } else {
             assert!(effects.is_empty(), "{n} {effects:?}");
         }
-        if n < 3 {
+        if matches!(n, 0 | 3 | 5) {
+            assert_eq!(equipment.len(), 2);
             assert!(
                 equipment.contains(&Item::IRON_SWORD.id) && equipment.contains(&Item::CARROT.id),
                 "{n} {equipment:?}"
             );
         } else {
             assert!(equipment.is_empty());
+        }
+        if n == 6 {
+            tracked.forget_player(&observer);
         }
     }
     Ok(())

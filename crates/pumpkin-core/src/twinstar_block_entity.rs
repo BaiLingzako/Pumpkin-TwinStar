@@ -54,8 +54,8 @@ fn packet(sync: Option<&NbtCompound>) -> NbtCompound {
     tag
 }
 
-pub(crate) fn initial(tag: &NbtCompound) -> Option<(usize, NbtCompound)> {
-    let block = extra_blocks::entity_key(tag.get_string("id")?)?;
+pub(crate) fn initial(kind: Option<&str>, tag: &NbtCompound) -> Option<(usize, NbtCompound)> {
+    let block = extra_blocks::entity_key(kind?)?;
     Some((
         usize::from(block.block_entity_type),
         packet(tag.get_compound("sync")),

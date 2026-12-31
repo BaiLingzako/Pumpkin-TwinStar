@@ -224,7 +224,7 @@ fn apply_dyes_rgb(current: Option<&DyedColorImpl>, dyes: &[DyeColor]) -> DyedCol
 fn match_special_recipe(
     special: &SpecialCraftingRecipe,
     count: usize,
-    inventory: &dyn RecipeInputInventory,
+    inventory: &stack_recipes::Grid<'_>,
 ) -> Option<RecipeResult> {
     match special {
         SpecialCraftingRecipe::Dye {
@@ -714,7 +714,7 @@ fn recipe_matches(
     top_x: usize,
     top_y: usize,
     count: usize,
-    inventory: &dyn RecipeInputInventory,
+    inventory: &stack_recipes::Grid<'_>,
 ) -> Option<RecipeResult> {
     match recipe {
         GenericRecipe::Vanilla(CraftingRecipeTypes::CraftingShaped {
@@ -745,8 +745,8 @@ fn recipe_matches(
             let mut matched = true;
             'outer: for (y, row_str) in pattern.iter().enumerate() {
                 for (x, current_key) in row_str.chars().enumerate() {
-                    let slot = inventory
-                        .get_stack((y + y_offset) * inventory.get_width() + (x + x_offset));
+                    let slot =
+                        &inventory.items[(y + y_offset) * inventory.get_width() + x + x_offset];
                     if current_key == ' ' {
                         if !slot.is_empty() {
                             matched = false;
@@ -778,10 +778,11 @@ fn recipe_matches(
                             matched = false;
                             break 'outer;
                         };
-                        let slot = inventory.get_stack(
-                            (y + y_offset) * inventory.get_height()
-                                + (x_offset + input_width - 1 - x),
-                        );
+                        let slot = &inventory.items[(y + y_offset) * inventory.get_width()
+                            + x_offset
+                            + input_width
+                            - 1
+                            - x];
                         if current_key == ' ' {
                             if !slot.is_empty() {
                                 matched = false;
@@ -820,7 +821,7 @@ fn recipe_matches(
             }
             let mut ingredient_used = vec![false; ingredients.len()];
             'next_slot: for i in 0..inventory.size() {
-                let slot = inventory.get_stack(i);
+                let slot = &inventory.items[i];
                 if slot.is_empty() {
                     continue 'next_slot;
                 }
@@ -853,7 +854,7 @@ fn recipe_matches(
             let mut found_input: Option<ItemStack> = None;
             let mut mat_seen: u8 = 0;
             for i in 0..inventory.size() {
-                let slot = inventory.get_stack(i);
+                let slot = &inventory.items[i];
                 if slot.is_empty() {
                     continue;
                 }
@@ -861,7 +862,7 @@ fn recipe_matches(
                     if found_input.is_some() {
                         return None;
                     }
-                    found_input = Some(slot);
+                    found_input = Some(slot.clone());
                 } else if material.match_item(slot.item) {
                     mat_seen = mat_seen.saturating_add(1);
                     if mat_seen > max_mat {
@@ -926,9 +927,8 @@ fn recipe_matches(
             result,
             ..
         }) => {
-            #[allow(clippy::redundant_closure_for_method_calls)]
             if pattern.len() != input_height
-                || pattern.first().map_or(0, |f| f.len()) != input_width
+                || pattern.iter().any(|row| row.chars().count() != input_width)
             {
                 return None;
             }
@@ -945,8 +945,8 @@ fn recipe_matches(
             let mut matched = true;
             'outer: for (y, row_str) in pattern.iter().enumerate() {
                 for (x, current_key) in row_str.chars().enumerate() {
-                    let slot = inventory
-                        .get_stack((y + y_offset) * inventory.get_width() + (x + x_offset));
+                    let slot =
+                        &inventory.items[(y + y_offset) * inventory.get_width() + x + x_offset];
                     if current_key == ' ' {
                         if !slot.is_empty() {
                             matched = false;
@@ -982,7 +982,7 @@ fn recipe_matches(
             }
             let mut ingredient_used = vec![false; ingredients.len()];
             'next_slot: for i in 0..inventory.size() {
-                let slot = inventory.get_stack(i);
+                let slot = &inventory.items[i];
                 if slot.is_empty() {
                     continue 'next_slot;
                 }
@@ -1008,27 +1008,50 @@ pub fn match_crafting_recipe(
     inventory: &dyn RecipeInputInventory,
     provider: Option<&dyn RecipeProvider>,
 ) -> Option<RecipeResult> {
-    let mut count: usize = 0;
     let size = inventory.size();
-    let mut grid = stack_recipes::grid(size);
-    let inventory_width = inventory.get_width();
-    let mut top_x = 9;
-    let mut top_y = 9;
+    let width = inventory.get_width();
+    if size == 0 || width == 0 || width.checked_mul(inventory.get_height())? != size {
+        return None;
+    }
+    if size > 9 {
+        let slots: Vec<_> = (0..size).map(|i| inventory.get_stack(i)).collect();
+        return match_crafting_grid(&slots, width, provider);
+    }
+    let slots: [_; 9] = std::array::from_fn(|i| {
+        if i < size {
+            inventory.get_stack(i)
+        } else {
+            ItemStack::EMPTY.clone()
+        }
+    });
+    match_crafting_grid(&slots[..size], width, provider)
+}
+
+#[must_use]
+pub fn match_crafting_grid(
+    items: &[ItemStack],
+    width: usize,
+    provider: Option<&dyn RecipeProvider>,
+) -> Option<RecipeResult> {
+    if width == 0 || !items.len().is_multiple_of(width) {
+        return None;
+    }
+    let inventory = &stack_recipes::Grid { items, width };
+    let mut count: usize = 0;
+    let inventory_width = width;
+    let mut top_x = width;
+    let mut top_y = inventory.get_height();
     let mut bottom_x = 0;
     let mut bottom_y = 0;
-    for i in 0..size {
+    for (i, slot) in items.iter().enumerate() {
         let x = i % inventory_width;
         let y = i / inventory_width;
-        let slot = inventory.get_stack(i);
         if !slot.is_empty() {
             top_x = top_x.min(x);
             top_y = top_y.min(y);
             bottom_x = bottom_x.max(x);
             bottom_y = bottom_y.max(y);
             count += 1;
-            if let Some(grid) = &mut grid {
-                grid.put(i, slot);
-            }
         }
     }
     if count == 0 {
@@ -1051,7 +1074,7 @@ pub fn match_crafting_recipe(
         }
     }
 
-    if let Some(matched) = grid.as_ref().and_then(|grid| grid.lookup(count)) {
+    if let Some(matched) = inventory.lookup(count) {
         return Some(matched);
     }
     if let Some(provider) = provider {

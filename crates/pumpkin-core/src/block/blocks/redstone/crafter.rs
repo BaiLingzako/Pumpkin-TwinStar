@@ -21,7 +21,7 @@ use pumpkin_data::translation;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_data::{Block, BlockDirection, BlockStateId, FacingExt};
 use pumpkin_inventory::crafter_screen_handler::CrafterScreenHandler;
-use pumpkin_inventory::crafting::crafting_screen_handler::match_crafting_recipe;
+use pumpkin_inventory::crafting::crafting_screen_handler::{RecipeResult, match_crafting_grid};
 use pumpkin_inventory::crafting::recipe_provider::RecipeProvider;
 use pumpkin_inventory::crafting::recipes::RecipeInputInventory;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
@@ -121,6 +121,44 @@ impl CrafterBlock {
     pub const CRAFTING_TICK_DELAY: u8 = 4;
     pub const MAX_CRAFTING_TICKS: i32 = 6;
 
+    fn inputs(
+        crafter: &CrafterBlockEntity,
+    ) -> Option<[ItemStack; CrafterBlockEntity::INVENTORY_SIZE]> {
+        let guard = crafter
+            .items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.iter().all(ItemStack::is_empty) {
+            return None;
+        }
+        Some(guard.clone())
+    }
+
+    fn consume(
+        crafter: &CrafterBlockEntity,
+        before: [ItemStack; CrafterBlockEntity::INVENTORY_SIZE],
+        recipe: &RecipeResult,
+    ) -> Option<Vec<ItemStack>> {
+        let mut items = crafter
+            .items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !items.iter().zip(&before).all(|(a, b)| a.are_equal(b)) {
+            return None;
+        }
+        let mut remainders = Vec::new();
+        for (i, stack) in items.iter_mut().enumerate() {
+            if !stack.is_empty() {
+                if let Some(rest) = recipe.remaining_item_for_slot(i, stack) {
+                    remainders.push(rest);
+                }
+                stack.decrement(1);
+            }
+        }
+        crafter.mark_dirty();
+        Some(remainders)
+    }
+
     fn dispense_from(world: &Arc<World>, pos: &BlockPos, block: &Block) {
         let Some(block_entity) = world.get_block_entity(pos) else {
             return;
@@ -130,8 +168,13 @@ impl CrafterBlock {
         };
 
         let server = world.server.upgrade();
-        let recipe = match_crafting_recipe(
-            crafter,
+        let Some(input) = Self::inputs(crafter) else {
+            world.sync_world_event(WorldEvent::SoundCrafterFail, *pos, 0);
+            return;
+        };
+        let recipe = match_crafting_grid(
+            &input,
+            3,
             server
                 .as_deref()
                 .map(|s| &*s.recipe_manager as &dyn RecipeProvider),
@@ -147,6 +190,9 @@ impl CrafterBlock {
             && recipe_result.count > 0
         {
             let state = world.get_block_state(pos);
+            if state.id.to_block().id != block.id {
+                return;
+            }
             let mut props = CrafterLikeProperties::from_state_id(state.id);
 
             crafter.set_crafting_ticks_remaining(Self::MAX_CRAFTING_TICKS);
@@ -158,50 +204,25 @@ impl CrafterBlock {
                 crate::world::map::resolve_map_post_processing(&mut result_stack, server);
             }
             use crate::plugin::api::events::block::crafter_craft::CrafterCraftEvent;
-            let mut snapshot = None;
             if let Some(server) = server
                 && server.plugin_manager.has_handlers::<CrafterCraftEvent>()
             {
-                snapshot = Some(
-                    crafter
-                        .items
-                        .read()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .clone(),
-                );
                 let event = CrafterCraftEvent::new(*pos, world.clone(), result_stack.clone());
                 let event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled
-                    || !world
-                        .get_block_entity(pos)
-                        .is_some_and(|current| Arc::ptr_eq(&current, &block_entity))
-                {
+                if event.cancelled {
                     return;
                 }
                 result_stack = event.result;
             }
-            let mut remainders = Vec::new();
+            if !world
+                .get_block_entity(pos)
+                .is_some_and(|current| Arc::ptr_eq(&current, &block_entity))
             {
-                let mut items = crafter
-                    .items
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if snapshot
-                    .as_ref()
-                    .is_some_and(|before| !items.iter().zip(before).all(|(a, b)| a.are_equal(b)))
-                {
-                    return;
-                }
-                for (i, stack) in items.iter_mut().enumerate() {
-                    if !stack.is_empty() {
-                        if let Some(rest) = recipe_result.remaining_item_for_slot(i, stack) {
-                            remainders.push(rest);
-                        }
-                        stack.decrement(1);
-                    }
-                }
-                crafter.mark_dirty();
+                return;
             }
+            let Some(remainders) = Self::consume(crafter, input, &recipe_result) else {
+                return;
+            };
             let recipe_id = result_stack.item.full_key();
             Self::dispense_item(world, pos, crafter, &mut result_stack, props.orientation);
 
@@ -455,5 +476,35 @@ impl BlockBehaviour for CrafterBlock {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changing_a_slot_between_match_and_commit_aborts_the_pulse() {
+        let crafter = CrafterBlockEntity::new(BlockPos::new(1, 2, 3));
+        assert!(CrafterBlock::inputs(&crafter).is_none());
+        crafter.set_stack(0, ItemStack::new(1, &Item::OAK_LOG));
+        let input = CrafterBlock::inputs(&crafter).unwrap();
+        let recipe = match_crafting_grid(&input, 3, None).unwrap();
+        let other = ItemStack::new(2, &Item::BIRCH_LOG);
+        crafter.set_stack(0, other.clone());
+        assert!(CrafterBlock::consume(&crafter, input, &recipe).is_none());
+        assert!(crafter.get_stack(0).are_equal(&other));
+        let next = CrafterBlock::inputs(&crafter).unwrap();
+        let recipe = match_crafting_grid(&next, 3, None).unwrap();
+        assert!(
+            CrafterBlock::consume(&crafter, next, &recipe)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            crafter
+                .get_stack(0)
+                .are_equal(&ItemStack::new(1, &Item::BIRCH_LOG))
+        );
     }
 }

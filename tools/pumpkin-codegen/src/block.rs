@@ -1853,6 +1853,9 @@ pub fn build() -> TokenStream {
         #[inline(always)]
         #[must_use]
         pub fn has_random_ticks(id: BlockStateId) -> bool {
+            if id.as_u16() > #mod_ident::RANDOM_TICKS_MAX_ID {
+                return id.as_u16() >= BlockStateId::COUNT && crate::extra_blocks::state(id).has_random_ticks();
+            }
             #mod_ident::#contains_ident(id.as_u16())
         }
 
@@ -1908,7 +1911,6 @@ pub fn build() -> TokenStream {
             pub const AIR: Self = Block::AIR.default_state.id;
 
             pub(crate) const STATE_COUNT: u16 = mappings::BLOCK_STATES.len() as u16;
-            pub(crate) const BASE: &'static [BlockState] = &mappings::BLOCK_STATES;
         }
 
         // unchecked lookup

@@ -1,10 +1,27 @@
 # Pumpkin-TwinStar
 
-这是 [双子星 TwinStar](https://github.com/BaiLingzako/TwinStar) 使用的 Pumpkin 服务端分支，面向 Minecraft Java 版 26.4.1。当前处于开发阶段，请用独立测试世界。
+[双子星 TwinStar](https://github.com/BaiLingzako/TwinStar) 的 Minecraft Java 26.4.1 服务端分支。当前提供开发源码，验证环境为 Windows x64。请在独立的测试世界使用。
 
-基于 [Pumpkin-MC/Pumpkin 的 cfe644483](https://github.com/Pumpkin-MC/Pumpkin/commit/cfe644483a030140832c6e6812d5942319f71b3d)。自 2026-12-30 起，此分支加入启动注册、连接校验、存档映射以及原生插件所需的世界交互接口。修改清单可在克隆后用 `git diff --stat cfe644483..HEAD` 查看。保留上游 [GPL-3.0 许可](LICENSE) 和各组件随附的许可。
+| 要做的事 | 入口 |
+| --- | --- |
+| 搭建或更新服务器 | [配套构建、服务端设置和安装](https://github.com/BaiLingzako/TwinStar/blob/main/docs/BUILD.md) |
+| 编写插件和客户端模组 | [作者手册](https://github.com/BaiLingzako/TwinStar/blob/main/kit/README.md) · [本分支的 WIT 接口](crates/pumpkin-plugin-api/wit/plugin.wit) |
+| 审查性能 | [同基点对照与限制](https://github.com/BaiLingzako/TwinStar/blob/main/docs/VALIDATION.md) · [原生事件与并行条件](https://github.com/BaiLingzako/TwinStar/blob/main/kit/PERFORMANCE.md) |
 
-使用 `twinstar` 分支。配套原生插件、Fabric 前置模组和构建说明见 [TwinStar](https://github.com/BaiLingzako/TwinStar)。下方为原项目介绍，构建状态和下载地址指向上游。
+## 选择配套提交
+
+先检出所需的 TwinStar 版本，再按那一版的 [pumpkin.rev](https://github.com/BaiLingzako/TwinStar/blob/main/pumpkin.rev) 检出本仓库。请配套使用对应的 `twinstar.dll`、`twinstar.jar` 和作者 SDK。一般作者通过 SDK 构建自己的插件和模组即可。
+
+以 [Pumpkin-MC/Pumpkin 的 cfe644483](https://github.com/Pumpkin-MC/Pumpkin/commit/cfe644483a030140832c6e6812d5942319f71b3d) 为基础，分支在世界加载前登记作者声明的类型，在客户端进入世界前核对组合，并将自定义类型接入存档、区块、库存和实体等路径。插件仍然调用 Pumpkin 原生 API，作者自行实现玩法。变动始于 2026-12-30，最近一次同步于 2026-12-31。保留上游 [GPL-3.0 许可](LICENSE) 和各组件随附的许可。
+
+要核对当前检出的修改范围，可以在仓库根目录运行以下命令。第一条统计已有文件，第二条列出新增文件。
+
+```powershell
+git diff --stat --diff-filter=M cfe644483a030140832c6e6812d5942319f71b3d HEAD -- crates tools
+git diff --name-only --diff-filter=A cfe644483a030140832c6e6812d5942319f71b3d HEAD -- crates tools
+```
+
+**以下为上游项目介绍。** 其中的安装脚本、下载和构建状态指向原版 Pumpkin。双子星用户请使用上方配套构建说明。
 
 ---
 

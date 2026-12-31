@@ -5,14 +5,7 @@ use crate::{Block, BlockId, BlockState, BlockStateId};
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "item")]
 use std::collections::BTreeMap;
-use std::{
-    borrow::Cow,
-    collections::BTreeSet,
-    sync::{
-        OnceLock,
-        atomic::{AtomicU16, Ordering},
-    },
-};
+use std::{borrow::Cow, collections::BTreeSet, sync::OnceLock};
 
 #[path = "slot_access.rs"]
 mod access;
@@ -96,21 +89,6 @@ pub(crate) fn by_state(id: BlockStateId) -> &'static Block {
         .and_then(|table| table.get(index))
         .copied()
         .unwrap_or(&Block::AIR)
-}
-
-static OWNERS: [AtomicU16; u16::MAX as usize + 1] = {
-    let mut out = [const { AtomicU16::new(BlockId::AIR.as_u16()) }; u16::MAX as usize + 1];
-    let mut i = 0;
-    while i < BlockId::GENERATED_OWNERS.len() {
-        out[i] = AtomicU16::new(BlockId::GENERATED_OWNERS[i].as_u16());
-        i += 1;
-    }
-    out
-};
-
-#[inline]
-pub(crate) fn owner_id(id: BlockStateId) -> u16 {
-    OWNERS[usize::from(id.as_u16())].load(Ordering::Acquire)
 }
 
 #[inline]
@@ -371,12 +349,6 @@ pub fn install(
     BY_STATE
         .set(index.into_boxed_slice())
         .map_err(|_| "state table already installed")?;
-    for entry in &tables.entries {
-        for index in entry.range.clone() {
-            OWNERS[BlockStateId::COUNT as usize + index]
-                .store(entry.id.as_u16(), Ordering::Release);
-        }
-    }
     for entry in &tables.entries {
         let block = tables.block(entry);
         if (entry.item != Item::AIR.id && Block::from_item_id(entry.item) != Some(block))

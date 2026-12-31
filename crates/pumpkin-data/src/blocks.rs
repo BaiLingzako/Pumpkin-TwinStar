@@ -495,7 +495,10 @@ impl BlockId {
     #[inline]
     #[must_use]
     pub fn from_state_id(id: BlockStateId) -> Self {
-        Self(crate::extra_blocks::owner_id(id))
+        Self::GENERATED_OWNERS
+            .get(usize::from(id.as_u16()))
+            .copied()
+            .unwrap_or_else(|| crate::extra_blocks::by_state(id).id)
     }
 
     #[inline]

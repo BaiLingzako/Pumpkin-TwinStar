@@ -7379,7 +7379,8 @@ pub fn is_liquid(id: BlockStateId) -> bool {
 #[must_use]
 pub fn has_random_ticks(id: BlockStateId) -> bool {
     if id.as_u16() > __random_ticks_bitset::RANDOM_TICKS_MAX_ID {
-        return id.as_u16() >= BlockStateId::COUNT && crate::extra_blocks::state(id).has_random_ticks();
+        return id.as_u16() >= BlockStateId::COUNT
+            && crate::extra_blocks::state(id).has_random_ticks();
     }
     __random_ticks_bitset::random_ticks_contains(id.as_u16())
 }
@@ -12847,7 +12848,6 @@ impl BlockState {
 impl BlockStateId {
     pub const AIR: Self = Block::AIR.default_state.id;
     pub(crate) const STATE_COUNT: u16 = mappings::BLOCK_STATES.len() as u16;
-    pub(crate) const BASE: &'static [BlockState] = &mappings::BLOCK_STATES;
 }
 #[inline(always)]
 const unsafe fn lookup<T>(table: &'static [T], index: u16) -> &'static T {
@@ -52017,7 +52017,6 @@ mod mappings {
         Block::POTTED_CLOSED_EYEBLOSSOM,
         Block::FIREFLY_BUSH,
     ];
-
     pub(super) static BLOCK_STATES: [BlockState; 37840usize] = [
         BlockState {
             id: BlockStateId::new(0u16).unwrap(),

@@ -44,7 +44,6 @@ impl JavaClient {
             })
             .count();
         let cooking_display_count = RECIPES_COOKING.len();
-        let dynamic_recipes = server.recipe_manager.get_dynamic_recipes();
 
         let (window_type, grid_width, crafting_inv) = {
             let screen_handler_arc = player
@@ -55,6 +54,9 @@ impl JavaClient {
             let handler = screen_handler_arc
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if packet.container_id.cast_unsigned() != handler.sync_id() {
+                return;
+            }
             let win_type = handler.window_type();
             match win_type {
                 Some(WindowType::Crafting) => (
@@ -86,6 +88,8 @@ impl JavaClient {
             grid_width * grid_width
         };
         let mut ingredient_slots: Vec<Option<GenericIngredient<'_>>> = vec![None; grid_size];
+
+        let dynamic;
 
         if is_cooking_window {
             if target_id < crafting_display_count
@@ -155,13 +159,17 @@ impl JavaClient {
                 _ => return,
             }
         } else {
-            if target_id < crafting_display_count + cooking_display_count {
+            let Some(index) = target_id.checked_sub(crafting_display_count + cooking_display_count)
+            else {
                 return;
-            }
-            // TODO: `CRecipeBookAdd` numbers only the crafting and cooking recipes, this index counts
-            // all of them. Dynamic cooking recipes cannot be placed at all.
-            let dynamic_id = target_id - crafting_display_count - cooking_display_count;
-            let Some(DynamicRecipe::Crafting(crafting)) = dynamic_recipes.get(dynamic_id) else {
+            };
+            // Match the display order of CRecipeBookAdd, including cooking entries.
+            dynamic = server.recipe_manager.get_dynamic_recipes();
+            let Some(DynamicRecipe::Crafting(crafting)) = dynamic
+                .iter()
+                .filter(|r| matches!(r, DynamicRecipe::Crafting(_) | DynamicRecipe::Cooking(_)))
+                .nth(index)
+            else {
                 return;
             };
 
@@ -171,15 +179,22 @@ impl JavaClient {
                     key,
                     ..
                 } => {
+                    if pattern.len() > grid_width {
+                        return;
+                    }
                     for (row, row_str) in pattern.iter().enumerate() {
                         for (col, ch) in row_str.chars().enumerate() {
-                            if ch != ' '
-                                && let Some((_, ing)) = key.iter().find(|(k, _)| *k == ch)
-                                && row * grid_width + col < grid_size
-                            {
-                                ingredient_slots[row * grid_width + col] =
-                                    Some(GenericIngredient::Dynamic(ing));
+                            if col >= grid_width {
+                                return;
                             }
+                            if ch == ' ' {
+                                continue;
+                            }
+                            let Some((_, ing)) = key.iter().find(|(k, _)| *k == ch) else {
+                                return;
+                            };
+                            ingredient_slots[row * grid_width + col] =
+                                Some(GenericIngredient::Dynamic(ing));
                         }
                     }
                 }
@@ -188,7 +203,10 @@ impl JavaClient {
                     ingredients,
                     ..
                 } => {
-                    for (i, ing) in ingredients.iter().enumerate().take(grid_size) {
+                    if ingredients.len() > grid_size {
+                        return;
+                    }
+                    for (i, ing) in ingredients.iter().enumerate() {
                         ingredient_slots[i] = Some(GenericIngredient::Dynamic(ing));
                     }
                 }

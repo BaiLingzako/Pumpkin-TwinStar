@@ -1450,14 +1450,13 @@ impl World {
 
     fn sync_block_entities_to_chunk(&self, chunk: &ChunkData, remove_from_world: bool) {
         let chunk_pos = Vector2::new(chunk.x, chunk.z);
-        let block_entities: Vec<_> = {
-            let Some(chunk_block_entities) = self.block_entities.get(&chunk_pos) else {
-                return;
-            };
-            chunk_block_entities.values().cloned().collect()
+        let Some((block_entities, first_registered)) =
+            self.block_entities.get(&chunk_pos).map(|live| live.snapshot())
+        else {
+            return;
         };
         if remove_from_world {
-            crate::twinstar::live::close_inventories(&block_entities);
+            crate::twinstar::live::close_inventories(&block_entities[first_registered..]);
         }
         self.sync_block_entity_batch(chunk, block_entities, remove_from_world);
     }
@@ -6321,7 +6320,7 @@ impl World {
         self.add_block_entity(reloaded.clone());
         let mut full_nbt = NbtCompound::new();
         reloaded.write_internal(&mut full_nbt);
-        self.add_block_entity_nbt(pos, &full_nbt);
+        self.store_block_entity_nbt(pos, full_nbt, None);
 
         reloaded.on_nbt_loaded(self, Some(existing.as_ref()));
         if changed {
@@ -6764,7 +6763,7 @@ impl World {
         }
 
         if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
+            self.store_block_entity_nbt(block_pos, full_nbt, None);
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);

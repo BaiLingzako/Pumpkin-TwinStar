@@ -141,11 +141,12 @@ impl CChunkData<'_> {
                 .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
             write.write_var_int(&VarInt(block_entities.len() as i32))?;
             for (pos, nbt) in block_entities.iter() {
-                if let Some((number, tag)) = crate::twinstar::attachment::initial(nbt) {
+                let kind = nbt.get_string("id");
+                if let Some((number, tag)) = crate::twinstar::attachment::initial(kind, nbt) {
                     write_entry(&mut write, version, pos, number, &tag)?;
                     continue;
                 }
-                let id = nbt.get_string("id").map_or(0, |id_str| {
+                let id = kind.map_or(0, |id_str| {
                     let name = id_str.split(':').next_back().unwrap_or(id_str);
                     pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
                         .iter()
@@ -153,7 +154,7 @@ impl CChunkData<'_> {
                         .unwrap_or(0)
                 });
                 if matches!(
-                    nbt.get_string("id"),
+                    kind,
                     Some(
                         "trial_spawner"
                             | crate::block::entities::trial_spawner::TrialSpawnerBlockEntity::ID
@@ -173,7 +174,7 @@ impl CChunkData<'_> {
                     continue;
                 }
                 if matches!(
-                    nbt.get_string("id"),
+                    kind,
                     Some("vault" | crate::block::entities::vault::VaultBlockEntity::ID)
                 ) {
                     let mut tag = NbtCompound::new();
@@ -186,7 +187,7 @@ impl CChunkData<'_> {
                 }
                 // Command text and output are sent only when a game master opens the editor.
                 if matches!(
-                    nbt.get_string("id"),
+                    kind,
                     Some(
                         "command_block"
                             | crate::block::entities::command_block::CommandBlockEntity::ID
